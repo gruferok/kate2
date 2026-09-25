@@ -2668,6 +2668,21 @@ class MusicViewModel @Inject constructor(
                 progressJob = viewModelScope.launch {
                     var tick = 0
                     while (isActive) {
+                        // Every progress collector is lifecycle-aware, so with the
+                        // screen off / app backgrounded nobody reads this flow and a
+                        // 1 s wakeup is pure battery cost. Park until a UI subscribes,
+                        // then fall through to refresh the position immediately. The
+                        // park times out every 5 s only to keep the crash-safe
+                        // position persist on its existing cadence.
+                        if (_playbackProgress.subscriptionCount.value == 0) {
+                            val resumed = withTimeoutOrNull(5000) {
+                                _playbackProgress.subscriptionCount.first { it > 0 }
+                            }
+                            if (resumed == null) {
+                                playbackStateStore.savePosition(mediaController?.currentPosition ?: 0L)
+                                continue
+                            }
+                        }
                         val pos = mediaController?.currentPosition ?: 0L
                         _playbackProgress.value = pos
                         // Persist position every ~5s so a process kill loses at

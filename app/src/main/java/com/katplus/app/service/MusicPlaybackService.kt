@@ -83,6 +83,7 @@ class MusicPlaybackService : MediaSessionService() {
             // new one would double-prepare alongside the new item's own handling.
             pendingRetry?.cancel()
             pendingRetry = null
+            applyWakeModeFor(mediaItem)
             Log.d(TAG, "track changed → retryCount reset")
         }
 
@@ -100,6 +101,11 @@ class MusicPlaybackService : MediaSessionService() {
             if (playbackState == Player.STATE_ENDED) {
                 headlessQueue.onTrackEnded()
             }
+            // Fallback for a re-prepare of the same item (no transition fires):
+            // make sure the lock matches the source actually being buffered.
+            if (playbackState == Player.STATE_BUFFERING) {
+                applyWakeModeFor(player?.currentMediaItem)
+            }
         }
 
         // ExoPlayer regenerates the audio session on output device changes
@@ -109,6 +115,21 @@ class MusicPlaybackService : MediaSessionService() {
             Log.d(TAG, "audioSessionId changed -> $audioSessionId, re-attaching EQ")
             equalizerEngine.attach(audioSessionId)
         }
+    }
+
+    /**
+     * WAKE_MODE_NETWORK also holds a high-perf Wi-Fi lock, which is pure battery
+     * drain for downloaded / imported files that never touch the network.
+     * Local sources only need the CPU wake lock (WAKE_MODE_LOCAL). Streams keep
+     * NETWORK — see the builder comment in onCreate for why that matters.
+     */
+    private fun applyWakeModeFor(mediaItem: MediaItem?) {
+        val p = player ?: return
+        val uri = mediaItem?.localConfiguration?.uri
+        val scheme = uri?.scheme?.lowercase()
+        val isLocal = uri != null &&
+            (scheme == "file" || scheme == "content" || scheme == null && uri.path?.startsWith("/") == true)
+        p.setWakeMode(if (isLocal) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
     }
 
     override fun onCreate() {
@@ -148,6 +169,9 @@ class MusicPlaybackService : MediaSessionService() {
         exoPlayer.setAudioSessionId(sessionId)
         exoPlayer.addListener(playbackListener)
         player = exoPlayer
+        // An item set before the listener was attached never produces a
+        // transition callback; align the wake mode with it now.
+        applyWakeModeFor(exoPlayer.currentMediaItem)
         // Hand the raw player to the headless queue controller so BT/shade
         // commands keep working after the task (and the VM) is gone.
         headlessQueue.attach(exoPlayer)

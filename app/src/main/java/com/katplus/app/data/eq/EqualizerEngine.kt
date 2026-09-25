@@ -80,7 +80,7 @@ class EqualizerEngine @Inject constructor(
             // enabling, then enable — this order matters on some vendor
             // builds where setEnabled(true) latches the current band state.
             applyInternal(lastSnapshot)
-            processor.setEnabled(enabled)
+            processor.setEnabled(shouldProcess(lastSnapshot))
             appLogger.i(
                 TAG,
                 "attached session=$audioSessionId bands=$targetBands channels=$channels enabled=$enabled"
@@ -125,7 +125,7 @@ class EqualizerEngine @Inject constructor(
     fun setEnabled(on: Boolean) {
         enabled = on
         try {
-            dp?.setEnabled(on)
+            dp?.setEnabled(shouldProcess(lastSnapshot))
             appLogger.i(TAG, "setEnabled $on (session=$currentSessionId, dp=${dp != null})")
         } catch (t: Throwable) {
             appLogger.w(TAG, "setEnabled failed", t)
@@ -142,6 +142,15 @@ class EqualizerEngine @Inject constructor(
         configuredBandCount = 0
         configuredChannelCount = 0
     }
+
+    /**
+     * Master toggle AND a non-flat curve. Empty bands are NOT treated as flat:
+     * applyInternal leaves the processor's previous shape in place for them,
+     * so bypassing there would silently drop a configured curve.
+     */
+    private fun shouldProcess(snapshot: EqSnapshot): Boolean =
+        enabled && !(snapshot.bands.isNotEmpty() &&
+            snapshot.bands.all { kotlin.math.abs(it.gainDb) < FLAT_EPSILON_DB })
 
     private fun applyInternal(snapshot: EqSnapshot) {
         val processor = dp ?: return
@@ -176,7 +185,11 @@ class EqualizerEngine @Inject constructor(
             processor.setPreEqAllChannelsTo(preEq)
             // Re-affirm enabled state after configuration — some vendor
             // implementations clear enabled when re-pushing the EQ block.
-            if (enabled) processor.setEnabled(true)
+            // A flat curve is bypassed (enabled=false) rather than processed:
+            // it's audibly identical, but a live DynamicsProcessing keeps the
+            // effect chain crunching every buffer and blocks offload paths,
+            // which costs battery for nothing. Non-flat apply re-enables.
+            processor.setEnabled(shouldProcess(snapshot))
             appLogger.i(
                 TAG,
                 "applied ${bands.size} bands (max gain=${bands.maxOf { it.gainDb }} min=${bands.minOf { it.gainDb }}) session=$currentSessionId"
@@ -192,5 +205,7 @@ class EqualizerEngine @Inject constructor(
 
     private companion object {
         const val TAG = "EqualizerEngine"
+        /** Below this every band is inaudible; treat the curve as flat and bypass. */
+        const val FLAT_EPSILON_DB = 0.05f
     }
 }
