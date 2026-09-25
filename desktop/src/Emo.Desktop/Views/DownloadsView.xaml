@@ -117,7 +117,22 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock Style="{StaticResource BodySmallText}" VerticalAlignment="Center" Text="{Binding FolderPath, StringFormat='Папка: {0}'}" />
+            <!-- Left-aligned Grid: the path trims when space runs out and the button stays right after it. -->
+            <Grid HorizontalAlignment="Left" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource BodySmallText}" VerticalAlignment="Center" Text="{Binding FolderPath, StringFormat='Папка: {0}'}"
+                           ToolTip="{Binding FolderPath}" />
+                <Button Grid.Column="1" xmlns:vm="clr-namespace:Emo.Desktop.ViewModels" Style="{StaticResource TextButton}" Margin="4,0,0,0"
+                        Command="{x:Static vm:StorageSettingsViewModel.OpenCommand}" ToolTip="Папка загрузок, кэш прослушанного">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE713;" Style="{StaticResource IconText}" FontSize="12" Margin="0,0,6,0" />
+                        <TextBlock Text="Настройки хранения" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </Grid>
             <StackPanel Grid.Column="1" Orientation="Horizontal" DataContext="{x:Static parts:DownloadSummary.Instance}">
                 <Button Style="{StaticResource TextButton}" Command="{Binding RetryFailedCommand}"
                         Visibility="{Binding HasFailed, Converter={StaticResource BoolToVis}}">

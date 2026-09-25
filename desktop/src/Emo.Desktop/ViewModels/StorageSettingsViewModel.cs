@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
@@ -81,6 +82,17 @@ public sealed class StorageSettingsViewModel : PageViewModel
         // only rewritten once the user actually picks one.
         var current = Settings.StreamCacheMaxMb;
         LimitOptions.OrderBy(o => Math.Abs(o.Mb - current)).First().SetSilently(true);
+
+        // Weak: the move state is process-wide and must not keep every page
+        // instance ever opened alive.
+        PropertyChangedEventManager.AddHandler(Move, OnMoveChanged, nameof(DownloadMoveState.IsRunning));
+    }
+
+    private void OnMoveChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        OnPropertyChanged(nameof(CanEditDownloads));
+        // A move started from another instance of the page finished: counts changed.
+        if (!Move.IsRunning) _ = RefreshDownloadStatsAsync();
     }
 
     public override string Title => "Хранилище";
@@ -138,10 +150,18 @@ public sealed class StorageSettingsViewModel : PageViewModel
     public bool IsApplying
     {
         get => _isApplying;
-        private set { if (Set(ref _isApplying, value)) OnPropertyChanged(nameof(CanEdit)); }
+        private set
+        {
+            if (!Set(ref _isApplying, value)) return;
+            OnPropertyChanged(nameof(CanEditDownloads));
+            OnPropertyChanged(nameof(CanEditCache));
+        }
     }
 
-    public bool CanEdit => !_isApplying;
+    /// <summary>Download folder buttons: not while a folder is being checked or a move is running.</summary>
+    public bool CanEditDownloads => !_isApplying && !Move.IsRunning;
+
+    public bool CanEditCache => !_isApplying;
 
     public bool IsClearing { get => _isClearing; private set => Set(ref _isClearing, value); }
 
@@ -167,6 +187,12 @@ public sealed class StorageSettingsViewModel : PageViewModel
     {
         if (IsApplying) return;
         DownloadError = null;
+        if (Move.IsRunning)
+        {
+            // The running move keeps copying into the folder it started with.
+            DownloadError = "Дождитесь окончания переноса";
+            return;
+        }
         var target = StorageLocations.Normalize(dir);
         var isDefault = StorageLocations.SamePath(target, AppPaths.DefaultMusicDir());
         if (StorageLocations.SamePath(target, Downloads.MusicDir))
@@ -351,7 +377,7 @@ public sealed class StorageSettingsViewModel : PageViewModel
     {
         try
         {
-            await Task.Run(Cache.TrimNow);
+            await Task.Run(() => Cache.TrimNow());
             await RefreshCacheUsageAsync();
         }
         catch (Exception e)
@@ -371,7 +397,7 @@ public sealed class StorageSettingsViewModel : PageViewModel
         IsClearing = true;
         try
         {
-            var failed = await Task.Run(Cache.Clear);
+            var failed = await Task.Run(() => Cache.Clear());
             Main.Toast(failed == 0
                 ? "Кэш очищен"
                 : $"Кэш очищен, кроме {failed} {StorageLocations.Plural(failed, "файла", "файлов", "файлов")}, занятых плеером");
@@ -387,7 +413,7 @@ public sealed class StorageSettingsViewModel : PageViewModel
     {
         var seq = ++_usageSeq;
         var cache = Cache;
-        var (bytes, files) = await Task.Run(cache.Measure);
+        var (bytes, files) = await Task.Run(() => cache.Measure());
         if (seq != _usageSeq) return;
         var cap = cache.MaxBytes;
         CacheUsage = files == 0

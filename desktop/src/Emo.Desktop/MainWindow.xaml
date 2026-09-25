@@ -57,6 +57,12 @@
                                 <TextBlock Text="Устройства" Margin="12,0,0,0" Foreground="{StaticResource GrayBrush}" FontWeight="Medium" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
+                        <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{x:Static vm:StorageSettingsViewModel.OpenCommand}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xEDA2;" Style="{StaticResource IconText}" Foreground="{StaticResource PinkBrush}" Width="24" />
+                                <TextBlock Text="Хранилище" Margin="12,0,0,0" Foreground="{StaticResource GrayBrush}" FontWeight="Medium" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                         <Grid Margin="12,8,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />

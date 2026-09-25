@@ -132,7 +132,8 @@ public static class StorageLocations
         Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
     }
 
-    private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
+    // Russian decimal comma without depending on the ru-RU culture being installed.
+    private static readonly NumberFormatInfo Ru = new() { NumberDecimalSeparator = "," };
 
     /// <summary>"0 Б", "740 КБ", "312 МБ", "3,1 ГБ".</summary>
     public static string FormatSize(long bytes)

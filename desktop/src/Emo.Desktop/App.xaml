@@ -12,6 +12,7 @@
                 <ResourceDictionary Source="Views/SearchViews.xaml" />
                 <ResourceDictionary Source="Views/LibraryViews.xaml" />
                 <ResourceDictionary Source="Views/SyncViews.xaml" />
+                <ResourceDictionary Source="Views/SettingsViews.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>

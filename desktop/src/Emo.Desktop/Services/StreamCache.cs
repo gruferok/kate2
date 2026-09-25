@@ -124,7 +124,7 @@ public sealed class StreamCache
     // Off the UI thread: with a multi-GB cap the folder can hold hundreds of files.
     private void Trim() => TrimInBackground();
 
-    public void TrimInBackground() => _ = Task.Run(TrimNow);
+    public void TrimInBackground() => _ = Task.Run(() => TrimNow());
 
     /// <summary>
     /// Deletes the least recently used files until the cache fits under

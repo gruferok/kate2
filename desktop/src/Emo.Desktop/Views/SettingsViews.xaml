@@ -1,0 +1,12 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:vm="clr-namespace:Emo.Desktop.ViewModels"
+                    xmlns:v="clr-namespace:Emo.Desktop.Views">
+    <!--
+        Settings area. Implicit DataTemplates (DataType = page view model) only;
+        the views pull theme resources themselves, so merge order doesn't matter.
+    -->
+    <DataTemplate DataType="{x:Type vm:StorageSettingsViewModel}">
+        <v:StorageSettingsView />
+    </DataTemplate>
+</ResourceDictionary>
