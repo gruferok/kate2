@@ -131,10 +131,16 @@ class UploadWorker @Inject constructor(
                     UploadKind.REPORT -> "reports"
                 }
                 val folderId = gDriveClient.findOrCreateFolder(token, subFolder, deviceFolderId)
-                    ?: return@withAccessToken Result.failure(
-                        IllegalStateException("Не удалось найти папку $subFolder")
-                    )
+                    ?: run {
+                        // The device folder id is memoized in GDriveClient; if it
+                        // went stale (trashed / other account), re-walk next time.
+                        gDriveClient.invalidateDeviceFolder()
+                        return@withAccessToken Result.failure(
+                            IllegalStateException("Не удалось найти папку $subFolder")
+                        )
+                    }
                 gDriveClient.uploadTextFile(token, row.fileName, safeContent, folderId).map { }
+                    .onFailure { gDriveClient.invalidateDeviceFolder() }
             }
             result ?: Result.failure(IllegalStateException("GDrive не авторизован"))
         }.getOrElse { e -> Result.failure(e) }

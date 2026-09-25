@@ -50,6 +50,9 @@ fun LikedScreen(viewModel: MusicViewModel = sharedMusicViewModel()) {
     // pattern LibraryScreen uses for the log viewer.
     var showCached by rememberSaveable { mutableStateOf(false) }
     if (showCached) {
+        // System Back returns to Liked like the browser's own arrow does,
+        // instead of leaving the Liked route.
+        androidx.activity.compose.BackHandler { showCached = false }
         CachedAudioScreen(onBack = { showCached = false })
         return
     }

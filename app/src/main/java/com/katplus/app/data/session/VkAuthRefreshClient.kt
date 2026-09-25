@@ -57,9 +57,29 @@ class VkAuthRefreshClient @Inject constructor(
      * Attempts to swap an expired token for a fresh one without any UI.
      * Returns the new token on success, null on failure (caller should fall
      * back to a prompt or to the prefs-reading path).
+     *
+     * [oldToken] must be the token the FAILED request actually carried, not a
+     * re-read of the session after the failure.
      */
     suspend fun refresh(oldToken: String): Result<TokenSnapshot> = mutex.withLock {
         withContext(Dispatchers.IO) {
+            // N parallel requests that all hit TokenInvalid queue up here. The
+            // first one refreshes; the rest must NOT refresh again — each extra
+            // auth.refreshTokens rotates the exchange token once more for
+            // nothing (and the FCM path would feed VK an already-replaced
+            // token). If the session moved on while we waited, the dead token
+            // has been replaced already: hand the current one back.
+            val current = userSession.getToken()
+            if (!current.isNullOrBlank() && current != oldToken) {
+                appLogger.i(TAG, "refresh: token already rotated by a concurrent refresh, reusing it")
+                return@withContext Result.success(
+                    TokenSnapshot(
+                        accessToken = current,
+                        userId = userSession.getUserId()?.toLongOrNull() ?: 0L,
+                        createdMs = userSession.getTokenCreatedAt()
+                    )
+                )
+            }
             try {
                 // PRIMARY: `auth.refreshTokens` (plural) with the exchange_token
                 // captured at login. This is what the official VK app (8.174.x,

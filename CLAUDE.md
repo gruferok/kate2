@@ -8,7 +8,7 @@ repo. Skip the prose, jump to coordinates. For prose see
 ## What this app is
 
 - Android music client. Talks directly to `api.vk.com`. No backend.
-- Kotlin + Compose + Hilt + Media3 + Room (schema v10).
+- Kotlin + Compose + Hilt + Media3 + Room (schema v14).
 - `applicationId = com.vkontakte.music` (intentional — VK allowlists this id).
 - Top-level dirs that matter: `app/`. Everything else is build infra or
   reverse-engineering reference (gitignored).
@@ -49,6 +49,10 @@ above. Don't rely on PATH lookups.
 | Headless queue control after task swipe (VM dead, service alive) | `app/.../service/HeadlessQueueController.kt` — acts only while `MediaCommandBus.vmHandlesCommands == false`; its skip rules MUST mirror `MusicViewModel.advanceQueue` (unit-tested in `HeadlessQueueLogicTest`) |
 | Stable artwork cache keys + offline notification covers | `app/.../data/cache/CoverCacheKey.kt`, `app/.../service/CoilBitmapLoader.kt` |
 | VK API calls, signing, refresh-on-fail | `app/.../data/repository/MusicRepositoryImpl.kt` |
+| Search tabs / artist page / similar (catalog.* on v5.199, tree parser) | `app/.../data/repository/{Discovery.kt,VkCatalogParser.kt}`, "Discovery" section of `MusicRepositoryImpl`, VM sections "Search"/"Artist page"/"Discovery lists", `ui/music/DiscoveryState.kt`, `ui/music/DiscoveryNav.kt`, `ui/music/screens/{SearchScreen,ArtistScreen,DiscoveryListScreen}.kt` |
+| Track ⋮ menu extra actions (similar / go to artist) | `LocalTrackMenuActions` provided in `MainActivity.MainScreen`, consumed by `TrackCard` |
+| LAN sync with the PC app (discovery, PIN pairing, remote, handoff, follow) | `app/.../sync/`, `ui/music/screens/DevicesScreen.kt`; wire contract `docs/lan-sync-protocol.md` (shared with `desktop/`) |
+| Windows desktop client (C# .NET 8 WPF) | `desktop/` — see `desktop/README.md`, `desktop/VIEWS_CONTRACT.md` |
 | Login state machine | `app/.../data/session/VkAuthLoginClient.kt` |
 | Token refresh via FCM receipt | `app/.../data/session/VkAuthRefreshClient.kt` |
 | Room schema + DAOs | `app/.../data/local/` (version field in `AppDatabase.kt`) |

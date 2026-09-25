@@ -44,6 +44,24 @@ interface LibraryTrackDao {
         insertAll(rows)
     }
 
+    /** Junction ids in library order (no JOIN, so rows without metadata count too). */
+    @Query("SELECT trackId FROM library_tracks ORDER BY position ASC")
+    suspend fun getLibraryIdsSync(): List<String>
+
+    /**
+     * Rewrite the library from a VK snapshot WITHOUT dropping `local:` imports
+     * (they live only here, VK never returns them) and, when [vkComplete] is
+     * false, without dropping anything at all — see [LibraryMerge.merge].
+     * Reading the current ids inside the same transaction means an import that
+     * commits concurrently can't be lost between the read and the rewrite.
+     */
+    @Transaction
+    suspend fun mergeLibraryFromVk(vkIds: List<String>, vkComplete: Boolean) {
+        val merged = com.katplus.app.data.repository.LibraryMerge.merge(getLibraryIdsSync(), vkIds, vkComplete)
+        clear()
+        insertAll(merged.mapIndexed { idx, id -> LibraryTrackEntity(trackId = id, position = idx) })
+    }
+
     @Query("UPDATE library_tracks SET position = :position WHERE trackId = :trackId")
     suspend fun updatePosition(trackId: String, position: Int)
 

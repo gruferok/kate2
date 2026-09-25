@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -60,6 +61,8 @@ class MusicPlaybackService : MediaSessionService() {
     @Volatile private var lastRetryAtMs = 0L
     private val maxRetries = 3
     private val retryThrottleMs = 1500L
+    /** Retry deferred because an error landed inside the throttle window (main thread only). */
+    private var pendingRetry: Job? = null
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -76,6 +79,10 @@ class MusicPlaybackService : MediaSessionService() {
         // budget; same track = keep the counter.
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             retryCount = 0
+            // A deferred retry belongs to the previous item; firing it on the
+            // new one would double-prepare alongside the new item's own handling.
+            pendingRetry?.cancel()
+            pendingRetry = null
             Log.d(TAG, "track changed → retryCount reset")
         }
 
@@ -423,17 +430,34 @@ class MusicPlaybackService : MediaSessionService() {
         }
 
         val now = System.currentTimeMillis()
-        if (transient && retryCount < maxRetries && now - lastRetryAtMs >= retryThrottleMs) {
+        val sinceLast = now - lastRetryAtMs
+        if (transient && retryCount < maxRetries && sinceLast >= retryThrottleMs) {
             retryCount++
             lastRetryAtMs = now
             Log.w(TAG, "Retry attempt $retryCount/$maxRetries (transient)")
             p.prepare()
             p.play()
-        } else if (transient && now - lastRetryAtMs < retryThrottleMs) {
-            // Throttle window — don't immediately retry; the error reschedule
-            // would just hit the same failure path. Let the user see the
-            // existing buffer / stopped state for a moment.
-            Log.w(TAG, "Retry throttled (only ${now - lastRetryAtMs}ms since last)")
+        } else if (transient && retryCount < maxRetries) {
+            // Throttle window — don't retry immediately (it would just hit the
+            // same failure path), but DEFER rather than drop: dropping left the
+            // player parked in its error state with retries unused and no
+            // message. At most one pending retry; a newer error while it
+            // waits is covered by it.
+            if (pendingRetry?.isActive == true) return
+            val remaining = retryThrottleMs - sinceLast
+            Log.w(TAG, "Retry throttled (only ${sinceLast}ms since last) → retrying in ${remaining}ms")
+            pendingRetry = serviceScope.launch {
+                delay(remaining)
+                val cur = player ?: return@launch
+                // Skip if something already recovered/replaced the item (user
+                // re-tapped, skipped, or the error cleared) or the budget ran out.
+                if (cur.playerError == null || retryCount >= maxRetries) return@launch
+                retryCount++
+                lastRetryAtMs = System.currentTimeMillis()
+                Log.w(TAG, "Retry attempt $retryCount/$maxRetries (transient, deferred)")
+                cur.prepare()
+                cur.play()
+            }
         } else {
             Log.e(TAG, "Non-recoverable error or retries exhausted; stopping and clearing item")
             // Round-2 audit fix #11: for genuinely non-recoverable errors (codec

@@ -1,5 +1,6 @@
 package com.katplus.app.service
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,15 +25,33 @@ object MediaCommandBus {
     }
 
     /**
-     * True while a live MusicViewModel is collecting [commands]. The VM sets
-     * this in its init block and clears it in onCleared. When the task is
-     * swiped away the Activity (and the VM with its viewModelScope collector)
-     * dies while [MusicPlaybackService] deliberately stays alive — commands
-     * then land on [HeadlessQueueController], which acts ONLY while this flag
-     * is false so a command is never handled twice.
+     * Number of live MusicViewModels collecting [commands]. A counter, not a
+     * boolean: when the Activity is recreated the NEW VM's init can run before
+     * the OLD VM's onCleared, and with a single flag that late "false" would
+     * win — HeadlessQueueController would then act alongside the live VM and
+     * every skip would be handled twice.
      */
-    @Volatile
-    var vmHandlesCommands = false
+    private val liveVmCount = AtomicInteger(0)
+
+    /**
+     * True while at least one live MusicViewModel is collecting [commands].
+     * When the task is swiped away the Activity (and the VM with its
+     * viewModelScope collector) dies while [MusicPlaybackService] deliberately
+     * stays alive — commands then land on [HeadlessQueueController], which
+     * acts ONLY while this is false so a command is never handled twice.
+     */
+    val vmHandlesCommands: Boolean
+        get() = liveVmCount.get() > 0
+
+    /** Called from MusicViewModel's init block. */
+    fun onVmCreated() {
+        liveVmCount.incrementAndGet()
+    }
+
+    /** Called from MusicViewModel.onCleared. Clamped so a stray call can't go negative. */
+    fun onVmCleared() {
+        liveVmCount.updateAndGet { if (it > 0) it - 1 else 0 }
+    }
 
     // replay=0 is mandatory for [Command.CycleRepeat]: replay=1 caused the bus
     // to re-deliver the last-emitted command every time MusicViewModel.init's

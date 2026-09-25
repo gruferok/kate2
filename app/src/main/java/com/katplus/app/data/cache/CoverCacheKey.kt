@@ -17,6 +17,16 @@ object CoverCacheKey {
 
     fun playlist(playlistId: String): String = "vkpl:$playlistId"
 
+    /**
+     * Catalog (search / artist page) playlist. VK playlist ids are per-owner
+     * counters, so the bare id of someone else's album can equal one of the
+     * user's own playlist ids — the owner keeps the two disk entries apart.
+     */
+    fun remotePlaylist(ownerId: String, playlistId: String): String = "vkpl:${ownerId}_$playlistId"
+
+    /** VK catalog artist photo (signed CDN url like every other cover). */
+    fun artist(artistId: String): String = "vkartist:$artistId"
+
     // ── MediaMetadata.artworkUri tagging ──────────────────────────────────────
     // Media3's BitmapLoader receives only the artwork Uri — no track id — so
     // the id rides along in the URL fragment. Fragments are never sent to the

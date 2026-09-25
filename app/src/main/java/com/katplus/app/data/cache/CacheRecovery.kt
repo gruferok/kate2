@@ -46,10 +46,15 @@ class CacheRecovery @Inject constructor(
                 // The flag survives across cold starts, so subsequent launches
                 // pay zero cost; we only re-run if the user clears app data
                 // (or after a destructive migration that wipes the DB).
+                //
+                // "Wiped" is judged by the TOTAL row count, not the cached count:
+                // a user with zero downloads (e.g. right after "clear all cache")
+                // has cached=0 too, and re-running then flipped every streamed
+                // track with >=256 KB left in SimpleCache to isCached=true via
+                // the re-arm branch below. A wiped DB has no rows at all.
                 val flagPrefs = context.getSharedPreferences("cache_recovery", Context.MODE_PRIVATE)
                 val alreadyRan = flagPrefs.getBoolean(KEY_DONE, false)
-                val existingTrackCount = trackDao.getCachedTracksSync().size
-                if (alreadyRan && existingTrackCount > 0) {
+                if (alreadyRan && trackDao.countAll() > 0) {
                     return@launch
                 }
 
@@ -103,6 +108,9 @@ class CacheRecovery @Inject constructor(
                     } else if (!existing.isCached) {
                         // Row exists but lost its cache flag — re-arm it so
                         // playback uses the local bytes instead of re-fetching.
+                        // Reachable only on the very first pass (flag unset):
+                        // after a real wipe there are no rows to re-arm, and the
+                        // guard above keeps later launches from ever getting here.
                         trackDao.updateTrack(existing.copy(isCached = true))
                     }
                     // If the user's library is currently empty (typical after

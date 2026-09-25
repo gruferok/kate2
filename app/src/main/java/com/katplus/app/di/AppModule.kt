@@ -133,7 +133,8 @@ object AppModule {
     @Singleton
     fun provideMusicRepository(
         @ApplicationContext context: Context,
-        nativeClient: NativeVkClient,
+        // Lazy so the native .so loads only on first real use (see MusicRepositoryImpl).
+        nativeClient: dagger.Lazy<NativeVkClient>,
         userSession: UserSession,
         tokenRefresher: com.katplus.app.data.session.VkTokenRefresher,
         authRefreshClient: com.katplus.app.data.session.VkAuthRefreshClient,

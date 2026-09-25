@@ -37,6 +37,23 @@ object LibraryLayout {
     fun markedName(fileName: String): String = "↗ $fileName"
 
     /**
+     * First name in "base.ext", "base (2).ext", "base (3).ext", ... that
+     * [isTaken] rejects — the same suffix scheme placeDownloadedTrack and
+     * [resolveNames] use. For writers that must never land on an existing
+     * file: two different tracks can share "Artist - Title", and overwriting
+     * the other one's home file destroys its bytes.
+     */
+    fun freeFileName(base: String, ext: String, isTaken: (String) -> Boolean): String {
+        var name = "$base.$ext"
+        var n = 2
+        while (isTaken(name)) {
+            name = "$base ($n).$ext"
+            n++
+        }
+        return name
+    }
+
+    /**
      * Where the real file lives, by priority. Most tracks are in the library
      * so their home never moves. Null means the track belongs to no category
      * (caller should treat it as not-cached / nothing to place).

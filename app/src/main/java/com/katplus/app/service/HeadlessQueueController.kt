@@ -272,21 +272,43 @@ class HeadlessQueueController @Inject constructor(
             .setMediaMetadata(metadata)
             .build()
 
+        // The Room lookup and getStreamUrl above suspend; if the app was
+        // reopened meanwhile the new VM already owns the player — loading our
+        // item now would cut whatever it just started.
+        if (vmTookOver("playAt")) return
+
         p.setMediaItem(mediaItem)
         p.prepare()
         p.play()
 
+        // Persist so the next VM instance restores exactly where we are.
+        // Re-load instead of reusing `snap`: a headless cycleRepeat may have
+        // saved a new repeat mode while we were suspended, and copying the
+        // stale snapshot would silently revert it. Saved before the EQ
+        // suspension so the check above and this write stay one uninterrupted
+        // step on the main thread.
+        playbackStateStore.save(
+            (playbackStateStore.load() ?: snap).copy(trackId = trackId, positionMs = 0L, queueIndex = index)
+        )
+
         // Per-track override → active profile → flat, same as the VM path.
         runCatching { equalizerEngine.apply(eqRepository.resolveFor(trackId)) }
 
-        // Persist so the next VM instance restores exactly where we are.
-        playbackStateStore.save(snap.copy(trackId = trackId, positionMs = 0L, queueIndex = index))
         logger.i(TAG, "playAt (headless): index=$index id=$trackId source=${if (onDiskFile != null) "disk" else "stream"}")
     }
 
     private fun park(p: Player) {
+        // Every park call site runs after a suspension; never pause a player
+        // the (re)opened VM is now driving.
+        if (vmTookOver("park")) return
         p.seekTo(0)
         p.pause()
+    }
+
+    private fun vmTookOver(where: String): Boolean {
+        if (!MediaCommandBus.vmHandlesCommands) return false
+        logger.i(TAG, "$where: VM took over while headless work was in flight, standing down")
+        return true
     }
 
     private companion object {

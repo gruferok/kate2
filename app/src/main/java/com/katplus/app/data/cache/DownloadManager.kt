@@ -475,9 +475,12 @@ class DownloadManager @Inject constructor(
 
     /**
      * Wipes the entire download cache: stops any in-flight transfer, clears
-     * the queue, deletes SimpleCache bytes from disk, and resets every Room
-     * `isCached=true` flag to `false` (so the UI matches reality). Returns
-     * the number of tracks whose flag was reset.
+     * the queue, deletes SimpleCache bytes, deletes every downloaded VK file
+     * on disk (the named home files under /sdcard/EMO and legacy app-private
+     * copies) together with their category links, and resets every Room
+     * `isCached=true` flag to `false` (so the UI matches reality). `local:`
+     * imports are never touched. Returns the number of tracks whose flag was
+     * reset.
      *
      * Intended use: legacy cleanup on devices where the old LRU evictor
      * silently evicted half the cached bytes — the user wants a known-clean
@@ -510,9 +513,56 @@ class DownloadManager @Inject constructor(
         } catch (e: Exception) {
             appLogger.w(TAG, "clearAllCache: SimpleCache wipe failed", e)
         }
-        // 4. Reset every Room flag so the UI doesn't lie about state.
+        // 4. Delete the downloaded VK files themselves. Finished downloads no
+        //    longer live in SimpleCache: they are named files under
+        //    /sdcard/EMO (or legacy app-private copies), so step 3 alone left
+        //    them on disk. Un-pointing the rows without deleting them broke
+        //    the dialog's promise, orphaned the bytes, and made a re-download
+        //    land beside the old file as "Artist - Title (2)". Same path rule
+        //    as removeFromCache: only real on-disk paths, never http/cache://.
+        //    `local:` rows are the user's own imports and are skipped; a VK
+        //    path that a `local:` row also points at is skipped too, so a
+        //    shared file can never be deleted out from under an import.
+        var deleted = 0
+        var undeletable = 0
+        runCatching {
+            val cachedRows = trackDao.getCachedTracksSync()
+            val localPaths = cachedRows.asSequence()
+                .filter { it.id.startsWith("local:") }
+                .mapNotNull { it.localFilePath?.removePrefix("file://") }
+                .toHashSet()
+            for (row in cachedRows) {
+                if (row.id.startsWith("local:")) continue
+                val lp = row.localFilePath
+                if (lp.isNullOrBlank() || lp.startsWith("http") || lp.startsWith("cache://")) continue
+                val path = lp.removePrefix("file://")
+                if (path in localPaths) continue
+                val f = File(path)
+                if (!f.exists()) continue
+                if (runCatching { f.delete() }.getOrDefault(false)) deleted++ else undeletable++
+            }
+        }.onFailure { appLogger.w(TAG, "clearAllCache: on-disk file sweep failed", it) }
+        // 5. Reset every Room flag so the UI doesn't lie about state.
         val reset = trackDao.markAllUncached()
-        appLogger.i(TAG, "clearAllCache: reset $reset isCached flags, queue + SimpleCache wiped")
+        // 6. Drop the category links of the files deleted in step 4. A full
+        //    rebuild rather than per-name removeCategoryLink: link names can
+        //    carry a collision suffix that a name match would miss, and the
+        //    hard-link / copy fallbacks ("↗ " entries) keep the deleted bytes
+        //    alive until they are removed too. The rebuild wipes every link
+        //    and relinks only what is still cached (the `local:` imports),
+        //    under the same mutex as the per-download link writes.
+        try {
+            storageMigration.rebuildCategoryTree()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            appLogger.w(TAG, "clearAllCache: category link cleanup failed", e)
+        }
+        appLogger.i(
+            TAG,
+            "clearAllCache: reset $reset isCached flags, deleted $deleted files " +
+                "(undeletable=$undeletable), queue + SimpleCache wiped"
+        )
         refreshProgress()
         reset
     }

@@ -157,13 +157,39 @@ class LocalTrackImporter @Inject constructor(
             ?: File(originalName).nameWithoutExtension.ifBlank { "Импорт" }
         val finalArtist = artist?.takeIf { it.isNotBlank() } ?: "Локальные файлы"
 
-        // Place the real file under its name in the My Music home folder.
-        val homeName = LibraryLayout.fileName(finalArtist, finalTitle, extFromName)
-        val destFile = File(esm.myMusicDir, homeName)
+        // Place the real file under its name in the My Music home folder, on a
+        // FREE name. "Artist - Title.ext" may already be another track's home
+        // (a VK download, an earlier import): renameTo replaces it and the old
+        // copyTo(overwrite = true) did too, destroying those bytes — and a later
+        // "remove" of this import would then delete the shared file.
         runCatching { esm.myMusicDir.mkdirs() }
-        if (!stagingFile.renameTo(destFile)) {
-            runCatching { stagingFile.copyTo(destFile, overwrite = true) }
+        val homeName = LibraryLayout.freeFileName(
+            LibraryLayout.baseName(finalArtist, finalTitle), extFromName
+        ) { name -> File(esm.myMusicDir, name).let { it.exists() || isSymlink(it) } }
+        val destFile = File(esm.myMusicDir, homeName)
+        var placed = stagingFile.renameTo(destFile)
+        if (!placed) {
+            placed = try {
+                stagingFile.copyTo(destFile, overwrite = false)
+                true
+            } catch (e: FileAlreadyExistsException) {
+                // Someone else's file took the name since we picked it — it is
+                // not ours, so never touch it.
+                false
+            } catch (e: Exception) {
+                appLogger.w(TAG, "importOne: copy into My Music failed for $uri", e)
+                runCatching { destFile.delete() } // our own partial copy
+                false
+            }
+            if (placed) runCatching { stagingFile.delete() }
+        }
+        if (!placed || !destFile.isFile || destFile.length() == 0L) {
+            // No Room row yet, so nothing points at a missing file. Drop our
+            // temp artifacts; the user's original stays in the SAF source.
+            appLogger.w(TAG, "importOne: could not place '$homeName' in My Music for $uri")
             runCatching { stagingFile.delete() }
+            if (coverPath.isNotEmpty()) runCatching { File(coverPath.removePrefix("file://")).delete() }
+            return false
         }
         val streamUrl = "file://${destFile.absolutePath}"
 
@@ -210,12 +236,17 @@ class LocalTrackImporter @Inject constructor(
                 playlistDao.adjustTrackCount(targetPlaylistId, +1)
             }
             if (targetPlaylistName != null) {
+                // homeName is the collision-free name actually used on disk.
                 esm.linkOrFallback(destFile, esm.playlistDir(targetPlaylistName), homeName)
             }
         }
         appLogger.i(TAG, "importOne: $trackId added as '$finalArtist - $finalTitle' (playlist=$targetPlaylistId)")
         return true
     }
+
+    // runCatching also absorbs NoClassDefFoundError: java.nio.file is API 26+, minSdk is 24.
+    private fun isSymlink(f: File): Boolean =
+        runCatching { java.nio.file.Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
 
     private companion object {
         const val TAG = "LocalTrackImporter"

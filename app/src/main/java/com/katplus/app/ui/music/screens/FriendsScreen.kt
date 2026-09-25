@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -213,7 +214,7 @@ fun FriendsScreen(
                     cachedIds = cachedIds,
                     downloadingIds = downloadingIds,
                     libraryIds = libraryIds,
-                    onPlay = { track -> viewModel.playTrack(track, tracks) },
+                    onPlay = { track, index -> viewModel.playTrack(track, tracks, index) },
                     onLike = { track -> viewModel.toggleLike(track) },
                     onCache = { track -> viewModel.toggleCache(track) },
                     onAddToQueue = { track -> viewModel.addToQueue(track) },
@@ -477,7 +478,7 @@ private fun FriendPlaylistTracksContent(
     cachedIds: Set<String?>,
     downloadingIds: Set<String?>,
     libraryIds: Set<String>,
-    onPlay: (TrackObject) -> Unit,
+    onPlay: (TrackObject, Int) -> Unit,
     onLike: (TrackObject) -> Unit,
     onCache: (TrackObject) -> Unit,
     onAddToQueue: (TrackObject) -> Unit,
@@ -502,13 +503,19 @@ private fun FriendPlaylistTracksContent(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 80.dp)
             ) {
-                items(tracks, key = { it.id ?: "${it.artist}_${it.title}_${it.duration}" }) { track ->
+                // VK playlists legally hold the same track twice; an id-only
+                // key then collides and LazyColumn throws. The index keeps
+                // keys unique, and playing by index starts the tapped copy.
+                itemsIndexed(
+                    tracks,
+                    key = { i, t -> "$i:${t.id ?: "${t.artist}_${t.title}_${t.duration}"}" }
+                ) { index, track ->
                     TrackCard(
                         track = track,
                         isLiked = savedIds.contains(track.id),
                         isCached = cachedIds.contains(track.id),
                         isDownloading = downloadingIds.contains(track.id),
-                        onClick = { onPlay(track) },
+                        onClick = { onPlay(track, index) },
                         onSave = { onLike(track) },
                         onCache = { onCache(track) },
                         onAddToQueue = { onAddToQueue(track) },

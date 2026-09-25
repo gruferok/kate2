@@ -31,6 +31,22 @@ class LibraryLayoutTest {
             LibraryLayout.homeCategory(inLibrary = false, isLiked = false, inAnyPlaylist = false))
     }
 
+    @Test fun freeFileName_returns_clean_name_when_free() {
+        assertEquals("A - B.mp3", LibraryLayout.freeFileName("A - B", "mp3") { false })
+    }
+
+    @Test fun freeFileName_never_returns_a_taken_name() {
+        // "A - B.mp3" is another track's home (e.g. a VK download); an import
+        // with the same artist+title must not land on it.
+        val taken = setOf("A - B.mp3", "A - B (2).mp3")
+        assertEquals("A - B (3).mp3", LibraryLayout.freeFileName("A - B", "mp3") { it in taken })
+    }
+
+    @Test fun freeFileName_suffix_is_per_extension() {
+        val taken = setOf("A - B.mp3")
+        assertEquals("A - B.flac", LibraryLayout.freeFileName("A - B", "flac") { it in taken })
+    }
+
     @Test fun resolveNames_disambiguates_same_base_by_sorted_id() {
         val items = listOf(
             LibraryLayout.Item(id = "10_2", base = "A - B", ext = "mp3"),

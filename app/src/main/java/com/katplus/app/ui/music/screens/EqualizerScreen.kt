@@ -58,8 +58,13 @@ fun EqualizerScreen(
 ) {
     val scope = rememberCoroutineScope()
     val masterEnabled by viewModel.eqRepository.masterEnabled.collectAsStateWithLifecycle()
-    val profiles by viewModel.eqRepository.observeProfiles().collectAsStateWithLifecycle(emptyList())
-    val activeProfile by viewModel.eqRepository.observeActiveProfile().collectAsStateWithLifecycle(null)
+    // Remembered: each observe*() call builds a fresh Room flow, and a new
+    // instance on every recomposition (every band-drag step) restarted the
+    // collection and re-ran the query.
+    val profilesFlow = remember(viewModel) { viewModel.eqRepository.observeProfiles() }
+    val activeProfileFlow = remember(viewModel) { viewModel.eqRepository.observeActiveProfile() }
+    val profiles by profilesFlow.collectAsStateWithLifecycle(emptyList())
+    val activeProfile by activeProfileFlow.collectAsStateWithLifecycle(null)
 
     var bands by remember { mutableStateOf<List<EqBand>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
@@ -68,17 +73,27 @@ fun EqualizerScreen(
     var showCreate by remember { mutableStateOf(false) }
     var editFreqIndex by remember { mutableStateOf<Int?>(null) }
 
-    // Initial load: seed bands from override (if per-track) or active profile.
+    // Seed bands from the override (per-track) or the active profile (global).
+    // The old `if (loaded && !dirty) return` guard was inverted: the first run
+    // saw activeProfile == null (Room flow not emitted yet) and showed
+    // DEFAULT_BANDS, then the real emission and every later profile switch
+    // were skipped — so the editor kept stale bands under the new profile's
+    // name and the check button wrote them into that profile.
     LaunchedEffect(trackId, activeProfile?.id) {
-        if (loaded && !dirty) return@LaunchedEffect
         if (trackId != null) {
+            // Per-track override: seed once. A global profile switch must not
+            // reset an override the user is editing.
+            if (loaded) return@LaunchedEffect
             bands = viewModel.eqRepository.seedOverrideFor(trackId)
         } else {
-            val activeBands = activeProfile?.bandsJson?.let {
+            // Global: always mirror the active profile. Read it from the DB
+            // rather than the flow value, which is still null on the first run.
+            val active = viewModel.eqRepository.getActiveProfile()
+            bands = active?.bandsJson?.let {
                 runCatching { com.google.gson.Gson().fromJson(it, Array<EqBand>::class.java).toList() }
                     .getOrNull()
             } ?: EqBand.DEFAULT_BANDS
-            bands = activeBands
+            dirty = false
         }
         loaded = true
     }
@@ -312,6 +327,11 @@ private fun BandSlider(
     onRemove: (() -> Unit)?
 ) {
     val totalRange = (EqBand.MAX_GAIN_DB - EqBand.MIN_GAIN_DB)
+    // The drag detector below is keyed on Unit so it survives gain updates
+    // (keying it on band.gainDb restarted — and so cancelled — the gesture on
+    // every step, stopping the drag after one move). It reads the latest
+    // callback through this updated-state holder instead.
+    val currentOnGainChanged by rememberUpdatedState(onGainChanged)
     Column(
         modifier = Modifier
             .width(56.dp)
@@ -338,11 +358,11 @@ private fun BandSlider(
                 .width(28.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Layer)
-                .pointerInput(band.gainDb) {
+                .pointerInput(Unit) {
                     detectVerticalDragGestures { change, _ ->
                         val rel = (size.height - change.position.y) / size.height
                         val newGain = (rel * totalRange) + EqBand.MIN_GAIN_DB
-                        onGainChanged(newGain.coerceIn(EqBand.MIN_GAIN_DB, EqBand.MAX_GAIN_DB))
+                        currentOnGainChanged(newGain.coerceIn(EqBand.MIN_GAIN_DB, EqBand.MAX_GAIN_DB))
                     }
                 }
         ) {

@@ -38,6 +38,9 @@ import com.katplus.app.data.log.AppLogger
 import com.katplus.app.data.log.RemoteLogShipper
 import com.katplus.app.data.repository.MusicRepository
 import com.katplus.app.data.repository.Playlist
+import com.katplus.app.data.repository.SearchCursor
+import com.katplus.app.data.repository.TrackPage
+import com.katplus.app.data.repository.TrackSearchSort
 import com.katplus.app.data.remote.model.TrackObject
 import com.katplus.app.data.session.AppSettings
 import com.katplus.app.data.session.PlaybackStateStore
@@ -95,7 +98,9 @@ class MusicViewModel @Inject constructor(
     private val networkAvailability: com.katplus.app.data.cache.NetworkAvailability,
     private val storageMigration: com.katplus.app.data.storage.StorageMigration,
     private val localTrackImporter: com.katplus.app.data.storage.LocalTrackImporter,
-    private val searchHistoryDao: com.katplus.app.data.local.dao.SearchHistoryDao
+    private val searchHistoryDao: com.katplus.app.data.local.dao.SearchHistoryDao,
+    /** LAN sync with the desktop app; the Devices screen talks to it directly. */
+    val lanSync: com.katplus.app.sync.LanSyncManager
 ) : ViewModel() {
 
     /** Exposed so the captcha image fetch can mirror the auth client's UA. */
@@ -115,10 +120,10 @@ class MusicViewModel @Inject constructor(
         // Bluetooth AVRCP / Android Auto next/prev commands → our queue logic.
         // The Service rejects the native ExoPlayer command (it would no-op
         // since the player only holds the current item) and posts to this bus.
-        // While this VM is alive it is the sole command handler; the flag makes
-        // HeadlessQueueController stand down (it takes over after the task is
-        // swiped and this VM is cleared — see onCleared).
-        com.katplus.app.service.MediaCommandBus.vmHandlesCommands = true
+        // While this VM is alive it is the sole command handler; registering
+        // makes HeadlessQueueController stand down (it takes over after the
+        // task is swiped and this VM is cleared — see onCleared).
+        com.katplus.app.service.MediaCommandBus.onVmCreated()
         viewModelScope.launch {
             com.katplus.app.service.MediaCommandBus.commands.collect { cmd ->
                 when (cmd) {
@@ -150,15 +155,24 @@ class MusicViewModel @Inject constructor(
      * playing track.
      */
     private fun applyEqFor(trackId: String?) {
-        viewModelScope.launch {
+        // playTrack and onMediaItemTransition both call this for the same
+        // switch, and a quick skip fires it again; without cancelling, a slow
+        // Room resolve for the OLD track could land last and apply its curve
+        // over the new one.
+        eqJob?.cancel()
+        eqJob = viewModelScope.launch {
             try {
                 val snapshot = eqRepository.resolveFor(trackId)
                 equalizerEngine.apply(snapshot)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.w("MusicViewModel", "EQ apply failed for $trackId", e)
             }
         }
     }
+
+    private var eqJob: Job? = null
 
     /** Exposed for the settings dialog. */
     val useRootFallback: StateFlow<Boolean> = appSettings.useRootFallback
@@ -410,6 +424,8 @@ class MusicViewModel @Inject constructor(
     private var mediaController: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var playerListener: Player.Listener? = null
+    /** The lambda this VM installed as RemoteConfigPoller.onPausePlayback. */
+    private var pausePlaybackHook: (() -> Unit)? = null
     /** Tracks the latest playTrack coroutine so a second tap cancels the first. */
     private var playJob: Job? = null
     private val _currentTrack = MutableStateFlow<TrackObject?>(null)
@@ -616,8 +632,40 @@ class MusicViewModel @Inject constructor(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _searchResults = MutableStateFlow<List<TrackObject>>(emptyList())
-    val searchResults: StateFlow<List<TrackObject>> = _searchResults.asStateFlow()
+    // Declared ahead of the init block that starts the debounced search
+    // collector (see the property-order note in CLAUDE.md).
+    private val _searchState = MutableStateFlow(SearchUiState())
+    /** Everything the Search screen renders: tab, ordering, and each tab's results. */
+    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+    private var searchJob: Job? = null
+    private var searchMoreJob: Job? = null
+    // One job per tab: with a shared job, opening Playlists while the Artists
+    // search ran cancelled it and left Artists unloaded for that query.
+    private var artistsTabJob: Job? = null
+    private var playlistsTabJob: Job? = null
+    /** Query for which the artists / playlists tab already ran its dedicated search. */
+    private var artistsTabLoadedFor: String? = null
+    private var playlistsTabLoadedFor: String? = null
+
+    private val _artistPages = MutableStateFlow<Map<String, ArtistUiState>>(emptyMap())
+    /** Artist pages by artist id; only the last few are kept (see [putBounded]). */
+    val artistPages: StateFlow<Map<String, ArtistUiState>> = _artistPages.asStateFlow()
+
+    private val _discoveryLists = MutableStateFlow<Map<String, DiscoveryListState>>(emptyMap())
+    /** Similar / remote playlist / "show all" lists by key (see the open* functions). */
+    val discoveryLists: StateFlow<Map<String, DiscoveryListState>> = _discoveryLists.asStateFlow()
+    /** Paging position per discovery list; kept out of the UI state because it's opaque. */
+    private val discoveryCursors = HashMap<String, Any>()
+    private val discoveryJobs = HashMap<String, Job>()
+
+    private val _savingPlaylistKeys = MutableStateFlow<Set<String>>(emptySet())
+    /**
+     * [remotePlaylistKey]s whose "Сохранить плейлист" is in flight or already
+     * succeeded this session; the screen disables the button for them. A
+     * failed save drops its key so the user can try again. Success keeps it:
+     * follow/copy isn't idempotent (a second copy duplicates the tracks).
+     */
+    val savingPlaylistKeys: StateFlow<Set<String>> = _savingPlaylistKeys.asStateFlow()
 
     /**
      * Library is Room-backed: emits the cached set immediately on subscription
@@ -662,8 +710,15 @@ class MusicViewModel @Inject constructor(
                 initialValue = emptyList()
             )
 
+    /** In-flight library refresh; see the guard in [loadLibrary]. */
+    private var libraryRefreshJob: Job? = null
+
     fun loadLibrary() {
-        viewModelScope.launch {
+        // Coalesce: every tap on an "unavailable" row and every pull-to-refresh
+        // lands here, and each call is a full paged audio.get sweep. A refresh
+        // already in flight will deliver the same rows through the Room flow.
+        if (libraryRefreshJob?.isActive == true) return
+        libraryRefreshJob = viewModelScope.launch {
             _isLoading.value = true
             try {
                 // Network refresh — the Flow above will pick up the new rows.
@@ -823,7 +878,8 @@ class MusicViewModel @Inject constructor(
      * Insert a track to play NEXT — right after the currently-playing track,
      * before the rest of the queue (not appended to the end). The current
      * track keeps its slot (insertion happens after it) so playback isn't
-     * disrupted. If the queue is empty, the added track becomes index 0.
+     * disrupted. If the queue is empty, the added track becomes index 0 —
+     * unless a track is still loaded, which then becomes slot 0 ahead of it.
      *
      * Multiple rapid adds insert each at current+1, so the most-recently-added
      * plays first (LIFO "play next"). The currently-playing track's pointer is
@@ -832,10 +888,20 @@ class MusicViewModel @Inject constructor(
     fun addToQueue(track: TrackObject) {
         val current = _playQueue.value
         if (current.isEmpty()) {
-            _playQueue.value = listOf(track)
-            _playQueueSlotIds.value = listOf(slotIdGen.getAndIncrement())
-            _queueIndex.value = 0
-            _infoMessage.value = "Добавлено в очередь: ${track.title ?: ""}"
+            val playing = _currentTrack.value
+            if (playing != null) {
+                // Queue was cleared while a track is still loaded. Keep that
+                // track as slot 0 (current) so the added one really plays
+                // NEXT — making the added track slot 0 marked it as "current",
+                // so advanceQueue hit end-of-queue and it never played.
+                setQueueTracks(listOf(playing, track))
+                _queueIndex.value = 0
+                _infoMessage.value = "Играет следующим: ${track.title ?: ""}"
+            } else {
+                setQueueTracks(listOf(track))
+                _queueIndex.value = 0
+                _infoMessage.value = "Добавлено в очередь: ${track.title ?: ""}"
+            }
             persistPlaybackState()
             return
         }
@@ -985,7 +1051,14 @@ class MusicViewModel @Inject constructor(
      *   track id more than once; resolving by id would collapse every
      *   duplicate onto its first occurrence (breaks highlight + next/prev math).
      */
-    fun playTrack(track: TrackObject, queue: List<TrackObject>? = null, targetIndex: Int? = null) {
+    fun playTrack(
+        track: TrackObject,
+        queue: List<TrackObject>? = null,
+        targetIndex: Int? = null,
+        // LAN handoff / follow mode start mid-track and may start paused.
+        startPositionMs: Long = 0L,
+        playWhenReady: Boolean = true
+    ) {
         // Cancel any in-flight play coroutine — guarantees the most recent tap wins
         // and prevents a stale stream-URL fetch from overwriting the current track.
         playJob?.cancel()
@@ -1109,9 +1182,9 @@ class MusicViewModel @Inject constructor(
                 _currentTrack.value = updatedTrack
 
                 mediaController?.let {
-                    it.setMediaItem(mediaItem)
+                    it.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
                     it.prepare()
-                    it.play()
+                    if (playWhenReady) it.play() else it.pause()
                 }
                 // EQ resolves per-track override → active profile → flat.
                 // Applied right before / during prepare so the very first
@@ -1745,29 +1818,611 @@ class MusicViewModel @Inject constructor(
         }
         viewModelScope.launch {
             _searchQuery
+                .map { it.trim() }
                 .debounce(300)
                 .distinctUntilChanged()
-                .collect { query ->
-                    performSearch(query)
-                }
+                .collect { query -> startSearch(query) }
         }
     }
 
-    private suspend fun performSearch(query: String) {
+    // ── Search: tabs, ordering, paging ────────────────────────────────────────
+
+    /**
+     * (Re)runs the search for [query] with the current tab/sort settings.
+     * Every in-flight search request is cancelled first: a slow response for
+     * an earlier keystroke must never land on top of the newer query's results
+     * (the old sequential collector could make the user wait for — and briefly
+     * see — each stale query in turn).
+     */
+    private fun startSearch(query: String) {
+        searchJob?.cancel()
+        searchMoreJob?.cancel()
+        artistsTabJob?.cancel()
+        playlistsTabJob?.cancel()
+        artistsTabLoadedFor = null
+        playlistsTabLoadedFor = null
+        val base = _searchState.value
         if (query.isBlank()) {
-            _searchResults.value = emptyList()
+            _searchState.value = SearchUiState(tab = base.tab, sort = base.sort, performerOnly = base.performerOnly)
             return
         }
-        _isLoading.value = true
-        _errorMessage.value = null
-        try {
-            _searchResults.value = repository.searchTracks(query)
-        } catch (e: Exception) {
-            _errorMessage.value = "Ошибка поиска: ${e.localizedMessage}"
-            _searchResults.value = emptyList()
-        } finally {
-            _isLoading.value = false
+        _searchState.value = SearchUiState(
+            query = query,
+            tab = base.tab,
+            sort = base.sort,
+            performerOnly = base.performerOnly,
+            tracksLoading = true
+        )
+        searchJob = viewModelScope.launch {
+            try {
+                val bundle = repository.searchAll(query, base.sort, base.performerOnly)
+                // A superseded search must not write: blocking OkHttp calls
+                // don't observe cancel(), so check once the answer is back.
+                ensureActive()
+                val tracks = bundle.tracks.tracks.distinctBy { it.id }
+                _searchState.update {
+                    it.copy(
+                        tracks = tracks,
+                        tracksCursor = bundle.tracks.next,
+                        tracksLoading = false,
+                        tracksFailed = bundle.tracks.failed && tracks.isEmpty(),
+                        // Merge, catalog order first: the dedicated tab search
+                        // may already have landed while this page was loading.
+                        artists = (bundle.artists + it.artists).distinctBy { a -> a.id },
+                        playlists = (bundle.playlists + it.playlists).distinctBy { p -> "${p.ownerId}_${p.id}" }
+                    )
+                }
+                ensureSearchTabLoaded()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.w("MusicViewModel", "search failed for \"$query\"", e)
+                _searchState.update { it.copy(tracksLoading = false, tracksFailed = true) }
+            }
         }
+    }
+
+    fun setSearchTab(tab: SearchTab) {
+        if (_searchState.value.tab == tab) return
+        _searchState.update { it.copy(tab = tab) }
+        ensureSearchTabLoaded()
+    }
+
+    /** Changing the ordering only re-fetches tracks; artists/playlists don't depend on it. */
+    fun setSearchSort(sort: TrackSearchSort) {
+        if (_searchState.value.sort == sort) return
+        _searchState.update { it.copy(sort = sort) }
+        reloadSearchTracks()
+    }
+
+    fun setSearchPerformerOnly(enabled: Boolean) {
+        if (_searchState.value.performerOnly == enabled) return
+        _searchState.update { it.copy(performerOnly = enabled) }
+        reloadSearchTracks()
+    }
+
+    /** Search tracks BY an artist name (fallback when a track has no VK artist card). */
+    fun searchByArtistName(name: String) {
+        val q = name.trim()
+        if (q.isEmpty()) return
+        _searchState.update { it.copy(tab = SearchTab.TRACKS, performerOnly = true) }
+        if (_searchQuery.value.trim() == q) {
+            // Same text: the debounced collector won't fire again, so the new
+            // performer-only flag has to be applied here.
+            startSearch(q)
+        } else {
+            _searchQuery.value = q
+        }
+    }
+
+    /**
+     * "Повторить" after the FIRST page of a search failed. Re-setting the same
+     * query or sort can't do it: both are deduplicated (distinctUntilChanged /
+     * the equality early-returns above), so the retry needs its own entry.
+     */
+    fun retrySearch() {
+        val s = _searchState.value
+        if (s.query.isBlank() || s.tracksLoading) return
+        startSearch(s.query)
+    }
+
+    private fun reloadSearchTracks() {
+        val s = _searchState.value
+        if (s.query.isBlank()) return
+        searchJob?.cancel()
+        searchMoreJob?.cancel()
+        // tracksLoadingMore reset too: the load-more job cancelled above would
+        // otherwise leave it stuck true and block paging of the new list.
+        _searchState.update {
+            it.copy(tracks = emptyList(), tracksCursor = null, tracksLoading = true,
+                tracksLoadingMore = false, tracksFailed = false)
+        }
+        searchJob = viewModelScope.launch {
+            try {
+                val page = if (s.sort == TrackSearchSort.VK && !s.performerOnly) {
+                    repository.searchAll(s.query, s.sort, s.performerOnly).tracks
+                } else {
+                    repository.searchTracksMore(s.query, s.sort, s.performerOnly, SearchCursor.Offset(0))
+                }
+                ensureActive()
+                val tracks = page.tracks.distinctBy { it.id }
+                _searchState.update {
+                    it.copy(
+                        tracks = tracks,
+                        tracksCursor = page.next,
+                        tracksLoading = false,
+                        tracksFailed = page.failed && tracks.isEmpty()
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.w("MusicViewModel", "search reload failed", e)
+                _searchState.update { it.copy(tracksLoading = false, tracksFailed = true) }
+            }
+        }
+    }
+
+    /**
+     * Next page of track results. Called by the list when it nears its end and
+     * by the "Ещё" retry button. Pages that only repeat tracks already shown
+     * (catalog order and audio.search overlap) are skipped transparently, up
+     * to a few in a row, so the list doesn't look finished while more exists.
+     */
+    fun loadMoreSearchTracks() {
+        val s = _searchState.value
+        val cursor = s.tracksCursor ?: return
+        if (s.tracksLoading || s.tracksLoadingMore || searchMoreJob?.isActive == true) return
+        _searchState.update { it.copy(tracksLoadingMore = true, tracksFailed = false) }
+        searchMoreJob = viewModelScope.launch {
+            var next: SearchCursor? = cursor
+            var failed = false
+            val seen = s.tracks.mapNotNullTo(HashSet()) { it.id }
+            val added = mutableListOf<TrackObject>()
+            try {
+                var attempts = 0
+                while (next != null && added.isEmpty() && attempts < 4) {
+                    attempts++
+                    val page = repository.searchTracksMore(s.query, s.sort, s.performerOnly, next)
+                    ensureActive()
+                    if (page.failed) {
+                        failed = true
+                        // Adopt the cursor the repository hands back: a failed
+                        // catalog page answers with the audio.search cursor so
+                        // "Повторить" doesn't retry a dead catalog cursor forever.
+                        next = page.next ?: next
+                        break
+                    }
+                    page.tracks.filterTo(added) { it.id != null && seen.add(it.id) }
+                    next = page.next
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.w("MusicViewModel", "search load-more failed", e)
+                failed = true
+            }
+            _searchState.update {
+                if (it.query != s.query) it
+                else it.copy(
+                    tracks = it.tracks + added,
+                    tracksCursor = next,
+                    tracksLoadingMore = false,
+                    tracksFailed = failed
+                )
+            }
+        }
+    }
+
+    /**
+     * The catalog search only surfaces a handful of artists/playlists. The
+     * first time the user opens one of those tabs for a query, run the
+     * dedicated search for that kind and merge it in (catalog order first).
+     * Lazy on purpose: most searches never leave the Tracks tab.
+     */
+    private fun ensureSearchTabLoaded() {
+        val s = _searchState.value
+        if (s.query.isBlank()) return
+        when (s.tab) {
+            SearchTab.TRACKS -> return
+            SearchTab.ARTISTS -> if (artistsTabLoadedFor != s.query) loadArtistsTab(s.query)
+            SearchTab.PLAYLISTS -> if (playlistsTabLoadedFor != s.query) loadPlaylistsTab(s.query)
+        }
+    }
+
+    // The two tab loaders are deliberately separate (own job, own flags):
+    // each touches only its own tab's state, so neither can cancel the other
+    // or reset its spinner. Only startSearch cancels them, for a new query.
+
+    private fun loadArtistsTab(query: String) {
+        artistsTabLoadedFor = query
+        artistsTabJob?.cancel()
+        _searchState.update { it.copy(artistsLoading = true, artistsFailed = false) }
+        artistsTabJob = viewModelScope.launch {
+            val found = try {
+                repository.searchArtists(query).also { ensureActive() }
+            } catch (e: CancellationException) {
+                // Superseded. A re-run of the SAME query may already own the
+                // flags (its job replaced ours); only the owner may reset them.
+                if (artistsTabJob === coroutineContext[Job]) {
+                    if (artistsTabLoadedFor == query) artistsTabLoadedFor = null
+                    _searchState.update { if (it.query == query) it.copy(artistsLoading = false) else it }
+                }
+                throw e
+            } catch (e: Exception) {
+                logger.w("MusicViewModel", "artist search failed for \"$query\"", e)
+                null
+            }
+            // Null = the request failed, not "no artists": drop the loaded
+            // mark so re-opening the tab (or "Повторить") runs it again.
+            if (found == null && artistsTabLoadedFor == query) artistsTabLoadedFor = null
+            _searchState.update {
+                if (it.query != query) it
+                else it.copy(
+                    artists = found?.let { f -> (it.artists + f).distinctBy { a -> a.id } } ?: it.artists,
+                    artistsLoading = false,
+                    artistsFailed = found == null
+                )
+            }
+        }
+    }
+
+    private fun loadPlaylistsTab(query: String) {
+        playlistsTabLoadedFor = query
+        playlistsTabJob?.cancel()
+        _searchState.update { it.copy(playlistsLoading = true, playlistsFailed = false) }
+        playlistsTabJob = viewModelScope.launch {
+            val found = try {
+                repository.searchPlaylists(query).also { ensureActive() }
+            } catch (e: CancellationException) {
+                // See loadArtistsTab.
+                if (playlistsTabJob === coroutineContext[Job]) {
+                    if (playlistsTabLoadedFor == query) playlistsTabLoadedFor = null
+                    _searchState.update { if (it.query == query) it.copy(playlistsLoading = false) else it }
+                }
+                throw e
+            } catch (e: Exception) {
+                logger.w("MusicViewModel", "playlist search failed for \"$query\"", e)
+                null
+            }
+            if (found == null && playlistsTabLoadedFor == query) playlistsTabLoadedFor = null
+            _searchState.update {
+                if (it.query != query) it
+                else it.copy(
+                    playlists = found?.let { f ->
+                        (it.playlists + f).distinctBy { p -> "${p.ownerId}_${p.id}" }
+                    } ?: it.playlists,
+                    playlistsLoading = false,
+                    playlistsFailed = found == null
+                )
+            }
+        }
+    }
+
+    // ── Artist page ───────────────────────────────────────────────────────────
+
+    /**
+     * Loads (or reuses) the page for [artistId]. [name] is shown while loading
+     * — it comes from the navigation argument, so the header isn't blank.
+     * Safe to call on every composition of the screen: it's a no-op while a
+     * load is running or once a page is held, unless [force].
+     */
+    fun loadArtist(artistId: String, name: String? = null, force: Boolean = false) {
+        val existing = _artistPages.value[artistId]
+        if (!force && existing != null && (existing.loading || existing.page != null)) return
+        _artistPages.update {
+            it.putBounded(artistId, ArtistUiState(name = name ?: existing?.name, loading = true))
+        }
+        viewModelScope.launch {
+            val page = try {
+                repository.getArtistPage(artistId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.w("MusicViewModel", "loadArtist $artistId failed", e)
+                null
+            }
+            _artistPages.update { map ->
+                val prev = map[artistId]
+                map.putBounded(
+                    artistId,
+                    ArtistUiState(
+                        name = page?.artist?.name?.takeIf { it.isNotBlank() } ?: prev?.name,
+                        loading = false,
+                        page = page,
+                        error = if (page == null) "Не удалось загрузить исполнителя" else null
+                    )
+                )
+            }
+        }
+    }
+
+    /** VK artists credited on [track]; empty → caller falls back to [searchByArtistName]. */
+    suspend fun resolveTrackArtists(track: TrackObject): List<com.katplus.app.data.repository.VkArtist> =
+        try {
+            repository.getTrackArtists(track)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.w("MusicViewModel", "resolveTrackArtists failed", e)
+            emptyList()
+        }
+
+    // ── Discovery lists: similar, remote playlist, "show all" ─────────────────
+    // Keys are stable per source so a screen re-entered from the back stack
+    // (or recreated after process death from its route arguments) finds or
+    // rebuilds the same list.
+
+    fun similarKey(trackId: String) = "similar:$trackId"
+    fun remotePlaylistKey(ownerId: String, playlistId: String) = "playlist:${ownerId}_$playlistId"
+    fun sectionKey(sectionId: String) = "section:$sectionId"
+    fun artistTracksKey(artistId: String) = "artist_tracks:$artistId"
+
+    fun ensureSimilar(trackId: String) {
+        val key = similarKey(trackId)
+        if (!beginDiscovery(key, "Похожие треки")) return
+        discoveryJobs[key] = viewModelScope.launch {
+            val track = runCatching { repository.getTrackById(trackId) }.getOrNull()
+                ?: TrackObject(trackId, null, null, null, null, null)
+            val subtitle = listOfNotNull(track.artist, track.title).joinToString(" — ").ifBlank { null }
+            // `?: it`, not a fresh state: an evicted entry must stay gone (see finishDiscovery).
+            _discoveryLists.update { m -> m[key]?.let { m.putBounded(key, it.copy(subtitle = subtitle)) } ?: m }
+            val tracks = try {
+                repository.getSimilarTracks(track)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.w("MusicViewModel", "getSimilarTracks failed", e)
+                null
+            }
+            // The repository reports a failed request as an empty list, so an
+            // empty answer stays retryable instead of being cached as final.
+            finishDiscovery(key, tracks = tracks.orEmpty(), failed = tracks.isNullOrEmpty(),
+                emptyText = "", failedText = "Похожие треки не найдены или нет сети")
+        }
+    }
+
+    fun ensureRemotePlaylist(playlist: Playlist) {
+        val key = remotePlaylistKey(playlist.ownerId, playlist.id)
+        if (!beginDiscovery(key, playlist.name, subtitle = playlist.subtitle, savable = playlist)) return
+        discoveryJobs[key] = viewModelScope.launch {
+            val owner = playlist.ownerId.toLongOrNull()
+            val tracks = try {
+                if (owner == null) null
+                else repository.getFriendPlaylistTracks(owner, playlist.id, playlist.accessKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.w("MusicViewModel", "remote playlist ${playlist.id} failed", e)
+                null
+            }
+            finishDiscovery(key, tracks = tracks.orEmpty(), failed = tracks.isNullOrEmpty(),
+                emptyText = "", failedText = "Плейлист пуст, недоступен или нет сети")
+        }
+    }
+
+    fun ensureCatalogSection(sectionId: String, title: String) {
+        val key = sectionKey(sectionId)
+        if (!beginDiscovery(key, title)) return
+        discoveryJobs[key] = viewModelScope.launch { loadCatalogSectionPage(key, sectionId, null) }
+    }
+
+    fun ensureArtistTracks(artistId: String, artistName: String) {
+        val key = artistTracksKey(artistId)
+        if (!beginDiscovery(key, "Все треки", subtitle = artistName.ifBlank { null })) return
+        discoveryJobs[key] = viewModelScope.launch { loadArtistTracksPage(key, artistId, 0) }
+    }
+
+    fun loadMoreDiscovery(key: String) {
+        val state = _discoveryLists.value[key] ?: return
+        val cursor = discoveryCursors[key] ?: return
+        if (state.loading || state.loadingMore || discoveryJobs[key]?.isActive == true) return
+        _discoveryLists.update { it.putBounded(key, state.copy(loadingMore = true, failed = false)) }
+        discoveryJobs[key] = viewModelScope.launch {
+            when {
+                key.startsWith("section:") && cursor is String ->
+                    loadCatalogSectionPage(key, key.removePrefix("section:"), cursor)
+                key.startsWith("artist_tracks:") && cursor is Int ->
+                    loadArtistTracksPage(key, key.removePrefix("artist_tracks:"), cursor)
+                else -> _discoveryLists.update { m -> m[key]?.let { m.putBounded(key, it.copy(loadingMore = false)) } ?: m }
+            }
+        }
+    }
+
+    /** Pull-to-retry for a list whose first load failed. */
+    fun retryDiscovery(key: String) {
+        val state = _discoveryLists.value[key] ?: return
+        if (state.loading || discoveryJobs[key]?.isActive == true) return
+        _discoveryLists.update { it - key }
+        discoveryCursors.remove(key)
+        when {
+            key.startsWith("similar:") -> ensureSimilar(key.removePrefix("similar:"))
+            key.startsWith("section:") -> ensureCatalogSection(key.removePrefix("section:"), state.title)
+            key.startsWith("artist_tracks:") -> ensureArtistTracks(key.removePrefix("artist_tracks:"), state.subtitle.orEmpty())
+            key.startsWith("playlist:") -> state.savable?.let { ensureRemotePlaylist(it) }
+        }
+    }
+
+    /**
+     * Save a catalog/search playlist into the user's VK playlists
+     * (`audio.followPlaylist`, falling back to copying tracks into My Music —
+     * same path as the friends' playlists screen).
+     */
+    fun saveDiscoveredPlaylist(playlist: Playlist, tracks: List<TrackObject>) {
+        val owner = playlist.ownerId.toLongOrNull() ?: return
+        val saveKey = remotePlaylistKey(playlist.ownerId, playlist.id)
+        // The button disables only on the next frame; a fast double tap must
+        // not start a second follow/copy.
+        if (saveKey in _savingPlaylistKeys.value) return
+        _savingPlaylistKeys.update { it + saveKey }
+        viewModelScope.launch {
+            val outcome = try {
+                repository.followOrCopyPlaylist(owner, playlist.id, playlist.accessKey, tracks)
+            } catch (e: CancellationException) {
+                _savingPlaylistKeys.update { it - saveKey }
+                throw e
+            } catch (e: Exception) {
+                logger.e("MusicViewModel", "saveDiscoveredPlaylist failed", e)
+                FollowPlaylistResult.Failed
+            }
+            // Re-arm only when nothing was saved; after a (partial) success a
+            // second tap would duplicate what already landed.
+            val nothingSaved = outcome is FollowPlaylistResult.Failed ||
+                (outcome is FollowPlaylistResult.CopiedTracks && outcome.added == 0)
+            if (nothingSaved) _savingPlaylistKeys.update { it - saveKey }
+            _infoMessage.value = when (outcome) {
+                is FollowPlaylistResult.Followed -> "Плейлист сохранён: ${playlist.name}"
+                is FollowPlaylistResult.CopiedTracks -> "Добавлено ${outcome.added} из ${outcome.total} треков"
+                is FollowPlaylistResult.Failed -> "Не удалось сохранить плейлист"
+            }
+            runCatching {
+                when (outcome) {
+                    is FollowPlaylistResult.Followed -> repository.getPlaylists()
+                    is FollowPlaylistResult.CopiedTracks -> repository.refreshLibrary()
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    /**
+     * Registers a list as loading. False when it is already held or loading
+     * (nothing to do). A failed entry is restarted only while it is empty: a
+     * failed load-MORE leaves the pages already shown plus a resumable cursor
+     * (the footer's "Повторить"), and re-entering the screen must not wipe them.
+     */
+    private fun beginDiscovery(
+        key: String,
+        title: String,
+        subtitle: String? = null,
+        savable: Playlist? = null
+    ): Boolean {
+        val existing = _discoveryLists.value[key]
+        if (existing != null) {
+            val hasContent = existing.tracks.isNotEmpty() || existing.playlists.isNotEmpty() ||
+                existing.artists.isNotEmpty()
+            if (existing.loading || !existing.failed || hasContent) return false
+        }
+        discoveryCursors.remove(key)
+        _discoveryLists.update {
+            it.putBounded(key, DiscoveryListState(title = title, subtitle = subtitle, savable = savable, loading = true))
+        }
+        return true
+    }
+
+    private suspend fun finishDiscovery(
+        key: String,
+        tracks: List<TrackObject> = emptyList(),
+        playlists: List<Playlist> = emptyList(),
+        artists: List<com.katplus.app.data.repository.VkArtist> = emptyList(),
+        failed: Boolean,
+        emptyText: String,
+        cursor: Any? = null,
+        append: Boolean = false,
+        /** Shown instead of the generic network message when [failed] and empty. */
+        failedText: String? = null
+    ) {
+        // A job cancelled by eviction (see putBounded) may still get here when
+        // its blocking request returns; it must not write.
+        currentCoroutineContext().ensureActive()
+        // Evicted entries stay gone (no cursor either): re-inserting a partial
+        // list would present it as complete. Its screen's ensure* call
+        // rebuilds it from scratch when revisited.
+        if (!_discoveryLists.value.containsKey(key)) return
+        if (cursor != null) discoveryCursors[key] = cursor else discoveryCursors.remove(key)
+        _discoveryLists.update { map ->
+            val prev = map[key] ?: return@update map
+            val merged = if (append) prev.copy(
+                tracks = (prev.tracks + tracks).distinctBy { it.id },
+                playlists = (prev.playlists + playlists).distinctBy { "${it.ownerId}_${it.id}" },
+                artists = (prev.artists + artists).distinctBy { it.id }
+            ) else prev.copy(
+                tracks = tracks.distinctBy { it.id },
+                playlists = playlists.distinctBy { "${it.ownerId}_${it.id}" },
+                artists = artists.distinctBy { it.id }
+            )
+            val empty = merged.tracks.isEmpty() && merged.playlists.isEmpty() && merged.artists.isEmpty()
+            map.putBounded(
+                key,
+                merged.copy(
+                    loading = false,
+                    loadingMore = false,
+                    failed = failed,
+                    canLoadMore = cursor != null,
+                    message = when {
+                        !empty -> null
+                        failed -> failedText ?: "Не удалось загрузить — проверьте сеть"
+                        else -> emptyText
+                    }
+                )
+            )
+        }
+    }
+
+    private suspend fun loadCatalogSectionPage(key: String, sectionId: String, startFrom: String?) {
+        val page = try {
+            repository.getCatalogSection(sectionId, startFrom)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.w("MusicViewModel", "catalog section $sectionId failed", e)
+            null
+        }
+        if (page == null) {
+            // Keep the old cursor so the retry button resumes where it broke.
+            finishDiscovery(key, failed = true, emptyText = "", cursor = startFrom, append = true)
+            return
+        }
+        finishDiscovery(
+            key,
+            tracks = page.blocks.flatMap { it.tracks },
+            playlists = page.blocks.flatMap { it.playlists },
+            artists = page.blocks.flatMap { it.artists },
+            failed = false,
+            emptyText = "Пусто",
+            cursor = page.nextFrom,
+            append = startFrom != null
+        )
+    }
+
+    private suspend fun loadArtistTracksPage(key: String, artistId: String, offset: Int) {
+        val page = try {
+            repository.getArtistTracks(artistId, offset)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.w("MusicViewModel", "artist tracks $artistId failed", e)
+            TrackPage(emptyList(), SearchCursor.Offset(offset), failed = true)
+        }
+        finishDiscovery(
+            key,
+            tracks = page.tracks,
+            failed = page.failed,
+            emptyText = "У исполнителя нет доступных треков",
+            cursor = (page.next as? SearchCursor.Offset)?.offset,
+            append = offset > 0
+        )
+    }
+
+    /**
+     * Insert-or-replace keeping only the [DISCOVERY_CACHE_SIZE] most recently
+     * written entries: every artist page / list holds full track lists, and a
+     * long browsing session would otherwise pin all of them in memory.
+     * Evicted entries simply reload if their screen is revisited.
+     */
+    private fun <V> Map<String, V>.putBounded(key: String, value: V): Map<String, V> {
+        val out = LinkedHashMap<String, V>(this)
+        out.remove(key)
+        out[key] = value
+        while (out.size > DISCOVERY_CACHE_SIZE) {
+            val eldest = out.keys.first()
+            out.remove(eldest)
+            discoveryCursors.remove(eldest)
+            // Stop its load as well: left running it would finish into a map
+            // that no longer holds it (finishDiscovery then drops the result).
+            discoveryJobs.remove(eldest)?.cancel()
+        }
+        return out
     }
 
     private fun setupMediaController() {
@@ -1784,7 +2439,12 @@ class MusicViewModel @Inject constructor(
             }
             try {
                 mediaController = future.get()
-                remoteConfigPoller.onPausePlayback = { mediaController?.pause() }
+                // Kept so onCleared can detach exactly this hook: the poller is a
+                // singleton and would otherwise pin this cleared VM (and call
+                // into its released controller) forever.
+                val hook: () -> Unit = { mediaController?.pause() }
+                pausePlaybackHook = hook
+                remoteConfigPoller.onPausePlayback = hook
                 observePlayerState()
                 restoreLastPlaybackState()
             } catch (e: Exception) {
@@ -1802,48 +2462,73 @@ class MusicViewModel @Inject constructor(
      * audio the moment they open the app.
      */
     private fun restoreLastPlaybackState() {
+        // The restore below is slow (one sequential Room read per queue id). A
+        // track the user taps meanwhile — or a playTrack still resolving its
+        // stream URL when the controller connected — loads its own item, and
+        // restoring on top of it would swap their pick for last session's
+        // track. A playTrack that already FINISHED before the controller
+        // existed never reached the player, so it does not count: restore then
+        // recovers it from the snapshot it persisted.
+        val playJobAtStart = playJob
+        val superseded = { playJob !== playJobAtStart || playJobAtStart?.isActive == true }
         viewModelScope.launch {
             val snap = playbackStateStore.load() ?: return@launch
+
+            // Restore repeat/shuffle so a user who left the app with repeat=ALL
+            // doesn't lose it on cold start. Done before the first suspension
+            // so it still applies when the track/queue restore below is skipped.
+            // The player is intentionally NOT told about repeatMode — we own
+            // that flow; the player stays OFF.
+            _repeatMode.value = snap.repeatMode
+            _shuffleEnabled.value = snap.shuffleEnabled
+            mediaController?.shuffleModeEnabled = snap.shuffleEnabled
+
             val track = repository.getTrackById(snap.trackId) ?: return@launch
 
             // Restore queue from track IDs. Skip IDs that are no longer in the
             // local DB (e.g. removed from library) — the queue degrades
             // gracefully rather than failing wholesale.
             val queueTracks = snap.queueTrackIds.mapNotNull { repository.getTrackById(it) }
+            if (superseded()) return@launch
             if (queueTracks.isNotEmpty()) {
                 setQueueTracks(queueTracks)
                 _queueIndex.value = snap.queueIndex.coerceIn(0, queueTracks.size - 1)
             }
 
-            // Restore repeat/shuffle so a user who left the app with repeat=ALL
-            // doesn't lose it on cold start. The player is intentionally NOT
-            // told about repeatMode — we own that flow; the player stays OFF.
-            _repeatMode.value = snap.repeatMode
-            _shuffleEnabled.value = snap.shuffleEnabled
-            mediaController?.shuffleModeEnabled = snap.shuffleEnabled
-
-            // If the service is ALREADY playing (task was swiped, playback kept
-            // going via HeadlessQueueController, user reopened the app), adopt
-            // the live state instead of re-preparing: setMediaItem here would
-            // audibly cut the running track and park it paused. The headless
-            // controller keeps the snapshot's queueIndex/trackId current on
-            // every skip, so the queue restored above already matches.
+            // If the service already has a live item (task was swiped and
+            // HeadlessQueueController kept playing, or the user paused from the
+            // shade, or the Activity was recreated), adopt it instead of
+            // re-preparing: setMediaItem here would audibly cut a running track,
+            // and for a paused one would swap the loaded item for a stale stored
+            // stream URL at a stale position. The headless controller keeps the
+            // snapshot's queueIndex/trackId current on every skip, so the queue
+            // restored above already matches. IDLE (nothing loaded / error) and
+            // ENDED keep the prepareTrackPaused recovery below.
             val mc = mediaController
-            if (mc != null && mc.isPlaying) {
+            if (mc != null && mc.currentMediaItem != null &&
+                mc.playbackState != Player.STATE_IDLE && mc.playbackState != Player.STATE_ENDED
+            ) {
                 val liveId = mc.currentMediaItem?.mediaId
-                _currentTrack.value = liveId?.let { repository.getTrackById(it) } ?: track
+                val liveTrack = liveId?.let { repository.getTrackById(it) } ?: track
+                if (superseded()) return@launch
+                _currentTrack.value = liveTrack
                 // Listener callbacks don't replay the current state on attach —
-                // seed isPlaying and the progress ticker by hand.
-                _isPlaying.value = true
-                manageProgressJob(true)
+                // seed isPlaying, position and the progress ticker by hand.
+                _isPlaying.value = mc.isPlaying
+                _playbackProgress.value = mc.currentPosition
+                if (mc.isPlaying) manageProgressJob(true)
                 return@launch
             }
 
-            prepareTrackPaused(track, snap.positionMs)
+            prepareTrackPaused(track, snap.positionMs, superseded)
         }
     }
 
-    private suspend fun prepareTrackPaused(track: TrackObject, positionMs: Long) {
+    private suspend fun prepareTrackPaused(
+        track: TrackObject,
+        positionMs: Long,
+        isSuperseded: () -> Boolean = { false }
+    ) {
         val trackId = track.id ?: return
         val mc = mediaController ?: return
         val cachedEntity = trackDao.getTrackById(trackId)
@@ -1877,7 +2562,11 @@ class MusicViewModel @Inject constructor(
             .setMediaMetadata(metadata)
             .build()
 
+        // The Room lookup above suspends; a track the user tapped meanwhile wins.
+        if (isSuperseded()) return
         _currentTrack.value = track
+        // Paused → no progress ticker; seed the bar with the restored position.
+        _playbackProgress.value = positionMs
         mc.setMediaItem(mediaItem, positionMs)
         mc.prepare()
         // Intentionally NOT calling mc.play() — restored state should be paused.
@@ -1898,6 +2587,22 @@ class MusicViewModel @Inject constructor(
 
             override fun onShuffleModeEnabledChanged(enabled: Boolean) {
                 _shuffleEnabled.value = enabled
+                // HeadlessQueueController reads shuffle from the snapshot after
+                // a task swipe; an unpersisted change would be lost there.
+                persistPlaybackState()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                // The 1s ticker only runs while playing; without this a seek
+                // while paused (slider, BT, shade) leaves the bar at the old spot.
+                _playbackProgress.value = newPosition.positionMs
+                // Followers align on the leader's seeks right away instead of
+                // waiting for the next 2 s heartbeat.
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) lanSync.onLocalStateChanged("seek")
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
@@ -1990,6 +2695,9 @@ class MusicViewModel @Inject constructor(
         val newVal = !mc.shuffleModeEnabled
         mc.shuffleModeEnabled = newVal
         _shuffleEnabled.value = newVal
+        // HeadlessQueueController reads shuffle from the snapshot after a task
+        // swipe; persist now so it doesn't act on the old value.
+        persistPlaybackState()
         Log.d("MusicViewModel", "shuffle=$newVal")
     }
 
@@ -2010,10 +2718,19 @@ class MusicViewModel @Inject constructor(
         // the player is force-kept at OFF inside onRepeatModeChanged, and writing
         // OFF synchronously fires that listener which would race against the
         // line above (perceived as "repeat toggle does nothing on first tap").
+        // HeadlessQueueController reads repeat from the snapshot after a task
+        // swipe; persist now so it doesn't act on the old mode.
+        persistPlaybackState()
         Log.d("MusicViewModel", "repeatMode=$next (player always OFF)")
     }
 
     fun togglePlayPause() {
+        // In "Слушать вместе" the leader owns transport; its state drives us.
+        if (lanSync.forwardIfFollowing(com.katplus.app.sync.CmdMsg.TOGGLE)) return
+        togglePlayPauseLocal()
+    }
+
+    private fun togglePlayPauseLocal() {
         mediaController?.let {
             if (it.isPlaying) {
                 it.pause()
@@ -2024,22 +2741,32 @@ class MusicViewModel @Inject constructor(
     }
 
     fun seekTo(position: Long) {
+        if (lanSync.forwardIfFollowing(com.katplus.app.sync.CmdMsg.SEEK, position)) return
         mediaController?.seekTo(position)
     }
 
     fun nextTrack() {
+        if (lanSync.forwardIfFollowing(com.katplus.app.sync.CmdMsg.NEXT)) return
+        nextTrackLocal()
+    }
+
+    private fun nextTrackLocal() {
         // Always route through advanceQueue when we own the queue — even at
         // size=1 the user may want repeat=ONE/ALL to restart the current track.
-        // Falling back to seekToNext() at size=1 was a no-op because the player
-        // holds a single MediaItem with no native next.
-        if (playQueueList.isEmpty()) {
-            mediaController?.seekToNext()
-            return
-        }
+        // Empty queue: there is nothing to advance to. Never fall back to
+        // mediaController.seekToNext() — the service turns COMMAND_SEEK_TO_NEXT
+        // into MediaCommandBus.Next, which this VM collects straight back into
+        // nextTrack(): an endless command loop.
+        if (playQueueList.isEmpty()) return
         advanceQueue(AdvanceReason.MANUAL_NEXT)
     }
 
     fun previousTrack() {
+        if (lanSync.forwardIfFollowing(com.katplus.app.sync.CmdMsg.PREV)) return
+        previousTrackLocal()
+    }
+
+    private fun previousTrackLocal() {
         val mc = mediaController ?: return
         // First press after 3s into the track: restart current; else go back.
         if (mc.currentPosition > 3000L) {
@@ -2411,11 +3138,68 @@ class MusicViewModel @Inject constructor(
         }
     }
 
+    // ── LAN sync bridge ───────────────────────────────────────────────────────
+    // Declared after every property it reads (see the _repeatMode init-order
+    // note above). Remote commands use the *Local variants so a follower
+    // executing the leader's wishes never forwards them back to the leader.
+    private val syncBridge = object : com.katplus.app.sync.SyncPlayerBridge {
+        override fun snapshot(): com.katplus.app.sync.LocalPlayback {
+            val mc = mediaController
+            return com.katplus.app.sync.LocalPlayback(
+                track = _currentTrack.value,
+                playing = mc?.isPlaying == true,
+                loading = _isLoading.value || mc?.playbackState == Player.STATE_BUFFERING,
+                positionMs = mc?.currentPosition ?: _playbackProgress.value,
+                sampledAtMs = com.katplus.app.sync.SyncClock.now(),
+                queue = _playQueue.value,
+                queueIndex = _queueIndex.value,
+                repeat = _repeatMode.value,
+                shuffle = _shuffleEnabled.value
+            )
+        }
+        override fun play() { mediaController?.play() }
+        override fun pause() { mediaController?.pause() }
+        override fun togglePlayPause() = togglePlayPauseLocal()
+        override fun next() = nextTrackLocal()
+        override fun previous() = previousTrackLocal()
+        override fun seekTo(positionMs: Long) { mediaController?.seekTo(positionMs) }
+        override fun playQueue(tracks: List<TrackObject>, index: Int, startPositionMs: Long, playWhenReady: Boolean) {
+            if (tracks.isEmpty()) return
+            val i = index.coerceIn(0, tracks.size - 1)
+            playTrack(tracks[i], queue = tracks, targetIndex = i, startPositionMs = startPositionMs, playWhenReady = playWhenReady)
+        }
+    }
+
+    init {
+        lanSync.attachPlayer(syncBridge)
+        viewModelScope.launch {
+            combine(_currentTrack, _isPlaying, _isLoading, _queueIndex, _playQueue) { t, p, l, qi, q ->
+                listOf(t?.id, p, l, qi, q.size)
+            }
+                .distinctUntilChanged()
+                // Coalesce the burst a single track switch produces (loading,
+                // track, playing) into one state push.
+                .debounce(150)
+                .collect { lanSync.onLocalStateChanged("change") }
+        }
+        viewModelScope.launch {
+            lanSync.messages.collect { _infoMessage.value = it }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        lanSync.detachPlayer(syncBridge)
         // Hand transport commands over to HeadlessQueueController: the service
-        // (and playback) outlives this VM when the task is swiped away.
-        com.katplus.app.service.MediaCommandBus.vmHandlesCommands = false
+        // (and playback) outlives this VM when the task is swiped away. The bus
+        // counts live VMs, so a newer VM that is already up keeps ownership.
+        com.katplus.app.service.MediaCommandBus.onVmCleared()
+        // Detach our pause hook from the singleton poller — but only if it is
+        // still ours; a newer VM may already have installed its own.
+        pausePlaybackHook?.let { hook ->
+            if (remoteConfigPoller.onPausePlayback === hook) remoteConfigPoller.onPausePlayback = null
+        }
+        pausePlaybackHook = null
         playJob?.cancel()
         progressJob?.cancel()
         // Detach listener BEFORE release to avoid late callbacks racing teardown.

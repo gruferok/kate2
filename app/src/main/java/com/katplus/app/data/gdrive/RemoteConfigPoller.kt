@@ -145,6 +145,10 @@ class RemoteConfigPoller @Inject constructor(
 
             val existingConfigId = gDriveClient.findFile(token, "config.json", deviceFolderId)
             if (existingConfigId == null) {
+                // A missing config.json is also what a trashed/deleted device
+                // folder looks like — drop the memoized folder id so the next
+                // cycle re-walks the tree instead of polling a dead folder.
+                gDriveClient.invalidateDeviceFolder()
                 // First time this device polls: seed a default config.json so
                 // the user has a file to edit on Drive without writing from
                 // scratch. Idempotent per-install via the prefs flag.
@@ -161,7 +165,10 @@ class RemoteConfigPoller @Inject constructor(
             }
 
             val content = gDriveClient.downloadTextFile(token, existingConfigId)
-                ?: return@withAccessToken null
+                ?: run {
+                    gDriveClient.invalidateDeviceFolder()
+                    return@withAccessToken null
+                }
 
             // Strip UTF-8 BOM (Windows Notepad / many text editors prepend
             // it when saving as UTF-8 — org.json.JSONObject blows up on it).
@@ -185,7 +192,9 @@ class RemoteConfigPoller @Inject constructor(
                 if (existingId != null) {
                     patchFile(token, existingId, infoJson)
                 } else {
-                    gDriveClient.uploadTextFile(token, "info.json", infoJson, deviceFolderId)
+                    val uploaded = gDriveClient.uploadTextFile(token, "info.json", infoJson, deviceFolderId)
+                    // Stale memoized folder is one cause; re-walk next time.
+                    if (uploaded.isFailure) gDriveClient.invalidateDeviceFolder()
                 }
             }
         } catch (_: Exception) {

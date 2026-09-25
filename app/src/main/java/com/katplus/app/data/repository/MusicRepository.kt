@@ -215,6 +215,58 @@ interface MusicRepository {
      * to vk.com.
      */
     suspend fun reorderPlaylistTracks(playlistId: String, newOrder: List<String>)
+
+    // ── Discovery (search tabs, artist page, similar) ────────────────────────
+    // Default bodies keep test doubles (MockMusicRepository) compiling; the
+    // real implementation overrides all of them.
+
+    /**
+     * First page of a search: tracks in the requested [sort] order plus the
+     * artists / playlists VK's catalog search returned for the same query.
+     * [performerOnly] restricts track matches to the artist field.
+     */
+    suspend fun searchAll(query: String, sort: TrackSearchSort, performerOnly: Boolean): SearchBundle =
+        SearchBundle(TrackPage(searchTracks(query), null), emptyList(), emptyList())
+
+    /** Next page of track results for a cursor returned by [searchAll] / a previous page. */
+    suspend fun searchTracksMore(
+        query: String,
+        sort: TrackSearchSort,
+        performerOnly: Boolean,
+        cursor: SearchCursor
+    ): TrackPage = TrackPage(emptyList(), null)
+
+    /**
+     * Artists matching [query] (`audio.searchArtists`). Null when the request
+     * failed — distinct from "no matches" so the caller can retry instead of
+     * treating the tab as loaded.
+     */
+    suspend fun searchArtists(query: String): List<VkArtist>? = emptyList()
+
+    /**
+     * Albums + user playlists matching [query] (`audio.searchAlbums` /
+     * `audio.searchPlaylists`). Null when every request failed (see [searchArtists]).
+     */
+    suspend fun searchPlaylists(query: String): List<Playlist>? = emptyList()
+
+    /** Artist overview: popular tracks, albums, releases they appear on, similar artists. */
+    suspend fun getArtistPage(artistId: String): ArtistPage? = null
+
+    /** One page of a catalog section (a block's "Показать все"). */
+    suspend fun getCatalogSection(sectionId: String, startFrom: String?): CatalogPage? = null
+
+    /** All tracks of an artist, paged by offset (`audio.getAudiosByArtist`). */
+    suspend fun getArtistTracks(artistId: String, offset: Int): TrackPage = TrackPage(emptyList(), null)
+
+    /** Tracks VK considers similar to [track] (`audio.getRecommendations` + `target_audio`). */
+    suspend fun getSimilarTracks(track: TrackObject): List<TrackObject> = emptyList()
+
+    /**
+     * The VK artists credited on [track] (main first, then featured). Empty for
+     * local tracks, on network failure, or for uploads VK never linked to an
+     * artist card — callers fall back to a by-name search.
+     */
+    suspend fun getTrackArtists(track: TrackObject): List<VkArtist> = emptyList()
 }
 
 sealed class FriendPlaylistsResult {
@@ -235,5 +287,10 @@ data class Playlist(
     val ownerId: String,
     val accessKey: String?,
     val coverUrl: String?,
-    val trackCount: Int
+    val trackCount: Int,
+    /**
+     * Display-only second line for catalog playlists/albums ("Artist · 2021").
+     * Never persisted — Room rows and the own-playlists tab leave it null.
+     */
+    val subtitle: String? = null
 )

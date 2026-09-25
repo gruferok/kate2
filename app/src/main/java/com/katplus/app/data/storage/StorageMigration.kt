@@ -762,8 +762,17 @@ class StorageMigration @Inject constructor(
      * Incremental (O(1) per track) — does NOT full-rebuild the tree, so mass
      * caching a large library stays linear. The periodic rebuildCategoryTree
      * normalises collision suffixes deterministically afterwards.
+     *
+     * [demoteOnFailure] = false for callers whose track ALREADY has a good home
+     * file (the MP3 converter): a rejected replacement must leave the row
+     * pointing at that original. markUncached there nulls localFilePath and
+     * orphans the original on disk — the same failure class as invariant 9.
      */
-    suspend fun placeDownloadedTrack(trackId: String, stagedFile: File): Boolean = withContext(Dispatchers.IO) {
+    suspend fun placeDownloadedTrack(
+        trackId: String,
+        stagedFile: File,
+        demoteOnFailure: Boolean = true
+    ): Boolean = withContext(Dispatchers.IO) {
         // No metadata row → we have bytes but no artist/title to name the file
         // with, so placement can't proceed. This used to be a silent `return
         // false` that the caller reported as "failed validation", sending a
@@ -777,9 +786,10 @@ class StorageMigration @Inject constructor(
         }
         if (!validatePlayable(stagedFile)) {
             runCatching { stagedFile.delete() }
-            trackDao.markUncached(trackId)
+            if (demoteOnFailure) trackDao.markUncached(trackId)
             return@withContext false
         }
+        val stagedLength = stagedFile.length()
         // Decide this track's home category from current membership.
         val inLib = runCatching { libraryTrackDao.getLibrarySync().any { it.id == trackId } }.getOrDefault(false)
         val liked = runCatching { likedTrackDao.isLiked(trackId) }.getOrDefault(false)
@@ -807,12 +817,20 @@ class StorageMigration @Inject constructor(
             }
             runCatching { if (candidate.exists()) candidate.delete() }
             if (!stagedFile.renameTo(candidate)) {
-                runCatching { stagedFile.copyTo(candidate, overwrite = true) }
-                runCatching { stagedFile.delete() }
+                // Keep the staged bytes unless the copy really completed: a
+                // swallowed mid-copy failure (disk full) used to delete the
+                // staged file anyway and leave a truncated candidate that the
+                // size check below accepted — after which the MP3 converter
+                // deleted the original. A partial candidate is ours; drop it.
+                val copied = runCatching { stagedFile.copyTo(candidate, overwrite = true) }.isSuccess
+                if (copied) runCatching { stagedFile.delete() } else runCatching { candidate.delete() }
             }
             candidate
         }
-        if (!home.exists() || home.length() == 0L) { trackDao.markUncached(trackId); return@withContext false }
+        if (!home.exists() || home.length() != stagedLength) {
+            if (demoteOnFailure) trackDao.markUncached(trackId)
+            return@withContext false
+        }
         trackDao.updateTrack(track.copy(localFilePath = home.absolutePath, isCached = true))
         linkSingleTrackEverywhere(track.copy(localFilePath = home.absolutePath))
         true
@@ -921,8 +939,10 @@ class StorageMigration @Inject constructor(
                 }
 
                 val oldPath = old.absolutePath
-                val oldName = old.name
-                if (!placeDownloadedTrack(track.id, staged)) {
+                val oldLength = old.length()
+                // demoteOnFailure = false: the original is still the track's
+                // valid home; a rejected mp3 must not un-cache (and orphan) it.
+                if (!placeDownloadedTrack(track.id, staged, demoteOnFailure = false)) {
                     appLogger.w(TAG, "convertLibraryToMp3Once: ${track.id} placement rejected the mp3 — original kept")
                     runCatching { staged.delete() }
                     failed++
@@ -933,7 +953,7 @@ class StorageMigration @Inject constructor(
                 val newPath = trackDao.getTrackById(track.id)?.localFilePath
                 if (newPath != null && newPath != oldPath) {
                     runCatching { File(oldPath).delete() }
-                    deleteStaleCategoryLinks(oldName)
+                    deleteStaleCategoryLinks(File(oldPath), oldLength)
                 }
                 if (alreadyMp3) renamed++ else converted++
             } catch (e: Exception) {
@@ -954,8 +974,20 @@ class StorageMigration @Inject constructor(
      * Remove links that still carry a pre-conversion filename from every
      * category folder. The real file has already moved to its `.mp3` home and
      * been re-linked; these are the leftovers pointing at the deleted original.
+     *
+     * Deletes ONLY link-shaped entries, exactly what linkOrFallback creates for
+     * that name — never a plain file at the clean name: two tracks can share
+     * "Artist - Title.ext", and in another category folder that name may be a
+     * DIFFERENT track's real home file. Per folder:
+     *  - `<name>`   only if it is a symlink that dangles or targets [oldFile]
+     *    (checked via isSymlink, since exists() is false for a dangling link);
+     *  - `↗ <name>` (hard link / copy fallback) if it is a symlink as above, or
+     *    a regular file of the old file's size — a marked entry is never a
+     *    home, and the size check keeps a same-named OTHER track's link;
+     *  - `<name>.m3u8`, the pointer file older builds wrote on link-hostile FUSE.
      */
-    private suspend fun deleteStaleCategoryLinks(oldFileName: String) {
+    private suspend fun deleteStaleCategoryLinks(oldFile: File, oldLength: Long) {
+        val oldName = oldFile.name
         categoryLinkMutex.withLock {
             val dirs = buildList {
                 add(esm.myMusicDir)
@@ -964,13 +996,25 @@ class StorageMigration @Inject constructor(
             }
             for (dir in dirs) {
                 runCatching {
-                    File(dir, oldFileName).takeIf { it.exists() }?.delete()
-                    // linkOrFallback writes a single-line .m3u8 pointer when the
-                    // filesystem rejects links, so that variant has to go too.
-                    File(dir, "$oldFileName.m3u8").takeIf { it.exists() }?.delete()
+                    val clean = File(dir, oldName)
+                    if (isStaleSymlink(clean, oldFile)) clean.delete()
+                    val marked = File(dir, LibraryLayout.markedName(oldName))
+                    if (isSymlink(marked)) {
+                        if (isStaleSymlink(marked, oldFile)) marked.delete()
+                    } else if (marked.isFile && marked.length() == oldLength) {
+                        marked.delete()
+                    }
+                    File(dir, "$oldName.m3u8").takeIf { it.isFile }?.delete()
                 }
             }
         }
+    }
+
+    /** A symlink whose target is gone, or is [oldFile] itself. False for anything that isn't a symlink. */
+    private fun isStaleSymlink(f: File, oldFile: File): Boolean {
+        if (!isSymlink(f)) return false
+        if (!f.exists()) return true // exists() follows the link: dangling
+        return runCatching { f.canonicalPath == oldFile.canonicalPath }.getOrDefault(false)
     }
 
     /** Pick a playable extension for a track from its current on-disk file/path. */

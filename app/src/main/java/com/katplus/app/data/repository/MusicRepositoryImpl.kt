@@ -37,7 +37,10 @@ import okhttp3.Request
 @UnstableApi
 class MusicRepositoryImpl @Inject constructor(
     private val context: Context,
-    private val nativeClient: NativeVkClient,
+    // Lazy: NativeVkClient's init does System.loadLibrary on a ~10 MB Go .so,
+    // and this repository is injected from App.onCreate on the main thread.
+    // Nothing calls it today, so the library is never loaded unless get() is.
+    @Suppress("unused") private val nativeClient: dagger.Lazy<NativeVkClient>,
     private val userSession: com.katplus.app.data.session.UserSession,
     private val tokenRefresher: com.katplus.app.data.session.VkTokenRefresher,
     private val authRefreshClient: com.katplus.app.data.session.VkAuthRefreshClient,
@@ -76,6 +79,11 @@ class MusicRepositoryImpl @Inject constructor(
         params: Map<String, String>,
         overrideToken: String? = null
     ): String? {
+        // Captured BEFORE the attempt: this is the token that dies if the call
+        // fails with TokenInvalid. Re-reading the session after the failure
+        // could already see a token a parallel refresh just installed, and
+        // refreshing THAT again rotates the exchange token once per waiter.
+        val usedToken = userSession.getToken()
         // First attempt with whatever token is currently in session.
         return try {
             doNativeRequestWithRetry(method, params, overrideToken)
@@ -89,13 +97,15 @@ class MusicRepositoryImpl @Inject constructor(
             appLogger.w(TAG, "Token invalid for $method, attempting silent refresh")
             val currentToken = userSession.getToken()
             // PRIMARY path inside `authRefreshClient.refresh()`:
+            //   0. If the session already holds a different token than the one
+            //      that failed, a concurrent refresh won — reuse it, no network.
             //   1. auth.refreshTokens (plural) with stored exchange_token — VK
             //      official app's flow, no Google services needed.
             //   2. Falls back to auth.refreshToken (singular) + FCM receipt
             //      if the exchange_token is missing or has been rejected.
             var refreshed: com.katplus.app.data.session.TokenSnapshot? = null
             if (!currentToken.isNullOrBlank()) {
-                refreshed = authRefreshClient.refresh(currentToken).getOrNull()
+                refreshed = authRefreshClient.refresh(usedToken.orEmpty()).getOrNull()
             }
             // FALLBACK: root-only paths that read VK app's prefs. Skipped
             // entirely when the user disables root fallback in settings — in
@@ -119,6 +129,8 @@ class MusicRepositoryImpl @Inject constructor(
             } catch (e2: VkApiError) {
                 appLogger.e(TAG, "VK API $method failed after refresh", e2)
                 null
+            } catch (e2: kotlinx.coroutines.CancellationException) {
+                throw e2
             } catch (e2: Exception) {
                 appLogger.e(TAG, "VK API $method I/O failure after refresh", e2)
                 null
@@ -126,6 +138,11 @@ class MusicRepositoryImpl @Inject constructor(
         } catch (e: VkApiError) {
             appLogger.e(TAG, "VK API $method failed", e)
             null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // CancellationException is an IllegalStateException: swallowing it
+            // here turned a cancelled caller (e.g. a superseded search) into a
+            // "failed request" that still ran its follow-up writes.
+            throw e
         } catch (e: Exception) {
             appLogger.e(TAG, "VK API $method I/O failure", e)
             null
@@ -141,6 +158,9 @@ class MusicRepositoryImpl @Inject constructor(
         method: String,
         params: Map<String, String>
     ): String? {
+        // See performNativeRequest: the token that dies is the one sent, not
+        // whatever the session holds after the failure.
+        val usedToken = userSession.getToken()
         return try {
             doNativeRequestWithRetry(method, params, overrideToken = null)
         } catch (e: VkApiError.TokenInvalid) {
@@ -148,7 +168,7 @@ class MusicRepositoryImpl @Inject constructor(
             val currentToken = userSession.getToken()
             var refreshed: com.katplus.app.data.session.TokenSnapshot? = null
             if (!currentToken.isNullOrBlank()) {
-                refreshed = authRefreshClient.refresh(currentToken).getOrNull()
+                refreshed = authRefreshClient.refresh(usedToken.orEmpty()).getOrNull()
             }
             if (refreshed == null && appSettings.useRootFallback.value) {
                 refreshed = tokenRefresher.refreshFromOfficialApp(forceVkLaunch = false).getOrNull()
@@ -571,13 +591,14 @@ class MusicRepositoryImpl @Inject constructor(
      *
      * Returns null ONLY when the FIRST page fails (network/auth) so callers can
      * keep their cached set. A failure on a later page returns what we already
-     * have — a partial refresh beats wiping the list.
+     * have flagged `complete = false` — callers must then merge, never replace,
+     * or the unfetched tail gets deleted from Room.
      */
     private suspend fun fetchAudioPaged(
         baseParams: Map<String, String>,
         pageSize: Int = 200,
         hardCap: Int = 10_000
-    ): List<VkAudioItem>? {
+    ): AudioFetch? {
         val all = mutableListOf<VkAudioItem>()
         var consumed = 0
         var total: Int? = null
@@ -587,12 +608,12 @@ class MusicRepositoryImpl @Inject constructor(
                 "offset" to consumed.toString()
             )
             val body = performNativeRequest("audio.get", params)
-                ?: return if (all.isEmpty()) null else all
+                ?: return if (all.isEmpty()) null else AudioFetch(all, complete = false)
             val page = try {
                 gson.fromJson(body, VkAudioApiResponse::class.java)?.response
             } catch (e: Exception) {
                 Log.w("MusicRepositoryImpl", "fetchAudioPaged: parse error at offset=$consumed", e)
-                return if (all.isEmpty()) null else all
+                return if (all.isEmpty()) null else AudioFetch(all, complete = false)
             }
             val items = page?.items.orEmpty()
             if (total == null) total = page?.count
@@ -611,11 +632,19 @@ class MusicRepositoryImpl @Inject constructor(
             if (!more) break
             delay(120)
         }
-        if (total != null && all.size < total) {
-            Log.w("MusicRepositoryImpl", "fetchAudioPaged: got ${all.size} of $total (stopped early)")
+        val complete = PageCursor.sweepComplete(consumed, total, hardCap)
+        if (!complete) {
+            Log.w("MusicRepositoryImpl", "fetchAudioPaged: got ${all.size} of $total (capped at $hardCap)")
         }
-        return all
+        return AudioFetch(all, complete)
     }
+
+    /** Result of a paged `audio.get` sweep. */
+    private data class AudioFetch(
+        val items: List<VkAudioItem>,
+        /** False when a page failed midway or the cap hit — NOT authoritative for deletes. */
+        val complete: Boolean
+    )
 
     /** Result of a paged `audio.getPlaylists` sweep. */
     private data class PlaylistFetch(
@@ -699,7 +728,7 @@ class MusicRepositoryImpl @Inject constructor(
 
     override suspend fun refreshLibrary(): Boolean {
         val ownerId = resolveUserId() ?: return false
-        val allItems = fetchAudioPaged(mapOf("owner_id" to ownerId)) ?: return false
+        val fetched = fetchAudioPaged(mapOf("owner_id" to ownerId)) ?: return false
 
         return try {
             // Keep tracks even when `url` is blank — those are tracks that VK
@@ -709,21 +738,22 @@ class MusicRepositoryImpl @Inject constructor(
             // so the user can see WHAT was lost and (after toggling VPN /
             // refreshing) recover them automatically. The streamUrl ends up
             // as "" in Room → TrackCard's isUnavailable computation lights up.
-            val items = allItems
+            val items = fetched.items
             if (items.isEmpty()) {
                 // Don't blow away the cached library on a transient empty response.
                 Log.w("MusicRepositoryImpl", "refreshLibrary: empty response, keeping cached set")
                 return true
             }
-            Log.i("MusicRepositoryImpl", "refreshLibrary: fetched ${items.size} tracks (paged)")
-            // Upsert tracks (preserves cache state), then atomically replace library set.
+            Log.i("MusicRepositoryImpl", "refreshLibrary: fetched ${items.size} tracks (paged, complete=${fetched.complete})")
+            // Upsert tracks (preserves cache state), then atomically rewrite the
+            // library set. `local:` imports are kept (VK never lists them), and a
+            // partial sweep deletes nothing — the unfetched tail stays as it was.
             val entities = items.mapNotNull { it.toTrackObject().toTrackEntity() }
             trackDao.upsertAllFromNetwork(entities)
-            val libraryRows = entities.mapIndexedNotNull { index, e ->
-                LibraryTrackEntity(trackId = e.id, position = index)
-            }
-            libraryTrackDao.replaceLibrary(libraryRows)
-            true
+            libraryTrackDao.mergeLibraryFromVk(entities.map { it.id }, vkComplete = fetched.complete)
+            // false = "not a full refresh": the caller keeps treating Room's set
+            // as possibly stale, same as a network failure.
+            fetched.complete
         } catch (e: Exception) {
             Log.e("MusicRepositoryImpl", "refreshLibrary parse error", e)
             false
@@ -743,7 +773,8 @@ class MusicRepositoryImpl @Inject constructor(
         )
         playlist.accessKey?.let { params["access_key"] = it }
         // Paged: playlists longer than one page were previously cut off at 200.
-        val items = fetchAudioPaged(params) ?: return false
+        val fetched = fetchAudioPaged(params) ?: return false
+        val items = fetched.items
 
         return try {
             // Keep VK-blocked tracks (url=null) — UI surfaces them with a
@@ -765,12 +796,28 @@ class MusicRepositoryImpl @Inject constructor(
             val existingSet = existing.toHashSet()
             val isOwn = playlist.ownerId == userSession.getUserId()
 
-            if (isOwn) {
+            // A partial sweep can't say which tracks VK removed, so the own-
+            // playlist sync below would drop (and reorder) the unfetched tail.
+            // Fall through to the append-only branch instead: new tracks land,
+            // nothing disappears; the next full sweep re-syncs membership.
+            if (isOwn && fetched.complete) {
                 // Own playlist: VK is authoritative for MEMBERSHIP, but the
                 // user's local reorder must survive a swipe-refresh. Keep the
                 // existing order for tracks VK still has, drop tracks VK
                 // removed, append genuinely-new VK tracks at the end.
-                val kept = existing.filter { it in vkIdSet }
+                // VK can't know about two kinds of member, so their absence
+                // from the fetch is NOT a removal: `local:` tracks (never sent
+                // to VK, invariant 3) and adds still queued offline in
+                // pending_playlist_ops. Dropping either here silently deleted
+                // the user's own additions on the next refresh. No runCatching:
+                // if the queue can't be read, the outer catch skips the rewrite
+                // rather than dropping adds we couldn't see.
+                val pendingAddIds = pendingPlaylistOpDao.getAll()
+                    .filter { it.op == PendingPlaylistOpEntity.OP_ADD && it.playlistId == playlist.id }
+                    .mapTo(HashSet()) { it.trackId }
+                val kept = existing.filter {
+                    it in vkIdSet || LibraryMerge.isLocalId(it) || it in pendingAddIds
+                }
                 val appended = vkIds.filter { it !in existingSet }
                 val finalOrder = kept + appended
                 val rows = finalOrder.mapIndexed { idx, id ->
@@ -782,6 +829,7 @@ class MusicRepositoryImpl @Inject constructor(
                 // Foreign/followed playlist is a personal copy: NEVER remove
                 // (local removals are intentional and the reset button is the
                 // only destructive path). Append genuinely-new VK tracks only.
+                // Also the safe path for an own playlist whose sweep was partial.
                 val newIds = vkIds.filter { it !in existingSet }
                 if (newIds.isNotEmpty()) {
                     val base = existing.size
@@ -805,8 +853,15 @@ class MusicRepositoryImpl @Inject constructor(
         )
         playlist.accessKey?.let { params["access_key"] = it }
         // Paged — a reset must restore the WHOLE playlist, not just page 1.
-        val items = fetchAudioPaged(params)
+        val fetched = fetchAudioPaged(params)
             ?: return PlaylistResetResult.Failure
+        // The reset REPLACES the local copy, so a partial sweep would write a
+        // truncated playlist. Report failure and leave the local copy alone.
+        if (!fetched.complete) {
+            appLogger.w(TAG, "resetForeignPlaylistFromVk ${playlist.id}: partial fetch (${fetched.items.size}), not resetting")
+            return PlaylistResetResult.Failure
+        }
+        val items = fetched.items
         return try {
             // Empty response → do NOT wipe; the user keeps their local copy and
             // the UI tells them VK returned nothing (likely offline/expired).
@@ -932,10 +987,12 @@ class MusicRepositoryImpl @Inject constructor(
             val body = performNativeRequest("audio.delete", params)
             val ok = body != null && (body.contains("\"response\":1") || body.contains("\"response\": 1"))
             if (ok) {
-                // Drop the row from local library + tracks table so the UI
-                // updates without a network re-fetch.
+                // Drop only the library junction row so the UI updates without
+                // a network re-fetch. The `tracks` row must stay: Liked and
+                // playlists JOIN on it (deleting it made the track vanish from
+                // Liked too), and it holds localFilePath — without it the
+                // downloaded file is orphaned on disk with nothing pointing at it.
                 libraryTrackDao.removeById(compositeId)
-                trackDao.deleteTrackById(compositeId)
                 appLogger.i(TAG, "removeFromMyMusic: ok for $compositeId")
             } else {
                 appLogger.w(TAG, "removeFromMyMusic: unexpected response body for $compositeId")
@@ -1219,6 +1276,8 @@ class MusicRepositoryImpl @Inject constructor(
         if (ids.isEmpty()) return objs
         val byId = try {
             trackDao.getCustomCoversByIds(ids).associate { it.id to it.customCoverPath }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "enrichWithCustomCovers lookup failed: ${e.message}")
             return objs
@@ -1378,8 +1437,9 @@ class MusicRepositoryImpl @Inject constructor(
             "album_id" to playlistId
         )
         accessKey?.let { params["access_key"] = it }
-        // Paged — a friend's playlist can exceed one page too.
-        val items = fetchAudioPaged(params) ?: return emptyList()
+        // Paged — a friend's playlist can exceed one page too. A partial sweep
+        // is still worth showing: this is a read-only view, nothing is deleted.
+        val items = fetchAudioPaged(params)?.items ?: return emptyList()
 
         return try {
             // Keep VK-blocked tracks — UI shows "Недоступно" badge.
@@ -1577,6 +1637,280 @@ class MusicRepositoryImpl @Inject constructor(
             appLogger.i(TAG, "deletePlaylist: removed $playlistId from owner $ownerId")
         }
         return ok
+    }
+
+    // ── Discovery: search tabs, artist page, similar tracks ──────────────────
+
+    /**
+     * `catalog.*` is the official client's section/block protocol and only
+     * answers on newer API versions than the 5.131 the rest of the app pins.
+     * Scoped to those calls so the long-standing `audio.*` parsing never sees
+     * a new response shape.
+     */
+    private val CATALOG_API_VERSION = "5.199"
+
+    /** VK's search pages stop yielding past ~1000 results; don't page into the void. */
+    private val SEARCH_OFFSET_CAP = 1000
+
+    private val vkTrackId = Regex("^-?\\d+_\\d+$")
+
+    /**
+     * Persist discovered tracks (so playback can resolve metadata after the
+     * user navigates away — same reason [searchTracks] does it) and overlay
+     * custom covers. A Room failure must not lose the list the user is looking at.
+     */
+    private suspend fun persistDiscovered(tracks: List<TrackObject>): List<TrackObject> {
+        if (tracks.isEmpty()) return tracks
+        val entities = tracks.mapNotNull { it.toTrackEntity() }
+        try {
+            if (entities.isNotEmpty()) trackDao.upsertAllFromNetwork(entities)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            appLogger.w(TAG, "persistDiscovered: upsert failed: ${e.message}")
+        }
+        return enrichWithCustomCovers(tracks)
+    }
+
+    private suspend fun catalogRequest(method: String, params: Map<String, String>): CatalogPage? {
+        val body = performNativeRequest(method, params + mapOf("need_blocks" to "1", "v" to CATALOG_API_VERSION))
+            ?: return null
+        return VkCatalogParser.catalogPage(VkCatalogParser.response(body))
+    }
+
+    override suspend fun searchAll(query: String, sort: TrackSearchSort, performerOnly: Boolean): SearchBundle {
+        val q = query.trim()
+        if (q.isEmpty()) return SearchBundle(TrackPage(emptyList(), null), emptyList(), emptyList())
+        // One catalog call feeds all three tabs. It is what the official app
+        // runs for its search screen, so its track order is VK's own relevance
+        // ranking — the thing plain audio.search visibly lacks.
+        val catalog = catalogRequest("catalog.getAudioSearch", mapOf("query" to q))
+        if (catalog == null) appLogger.w(TAG, "searchAll: catalog search unavailable, using audio.search")
+        val artists = catalog?.blocks.orEmpty().flatMap { it.artists }.distinctBy { it.id }
+        val playlists = catalog?.blocks.orEmpty().flatMap { it.playlists }.distinctBy { "${it.ownerId}_${it.id}" }
+        val tracks = if (sort == TrackSearchSort.VK && !performerOnly) {
+            catalogSearchTracks(catalog) ?: audioSearchPage(q, sort, performerOnly, 0)
+        } else {
+            audioSearchPage(q, sort, performerOnly, 0)
+        }
+        return SearchBundle(tracks, artists, playlists)
+    }
+
+    /**
+     * The catalog's search overview only previews a handful of tracks; the
+     * full ranked list sits behind the block's "Показать все" section. When
+     * that section runs out (or isn't offered) paging continues with
+     * audio.search — the VM de-duplicates, so the tail just adds depth.
+     * Null when the catalog produced no tracks at all.
+     */
+    private suspend fun catalogSearchTracks(catalog: CatalogPage?): TrackPage? {
+        val block = catalog?.blocks?.firstOrNull { it.tracks.isNotEmpty() } ?: return null
+        val moreId = block.moreSectionId
+        if (moreId != null) {
+            val section = getCatalogSection(moreId, null)
+            val sectionTracks = section?.blocks.orEmpty().flatMap { it.tracks }.playableOnly()
+            if (sectionTracks.isNotEmpty()) {
+                val next = section?.nextFrom?.let { SearchCursor.Catalog(moreId, it) } ?: SearchCursor.Offset(0)
+                return TrackPage(sectionTracks, next)
+            }
+        }
+        val preview = persistDiscovered(block.tracks.playableOnly())
+        return if (preview.isEmpty()) null else TrackPage(preview, SearchCursor.Offset(0))
+    }
+
+    /** Search keeps dropping VK-blocked rows, as [searchTracks] always has. */
+    private fun List<TrackObject>.playableOnly() = filter { !it.streamUrl.isNullOrBlank() }
+
+    private suspend fun audioSearchPage(
+        q: String,
+        sort: TrackSearchSort,
+        performerOnly: Boolean,
+        offset: Int
+    ): TrackPage {
+        val params = mutableMapOf(
+            "q" to q,
+            "count" to "100",
+            "offset" to offset.toString(),
+            // Server-side typo correction, as the official search box does.
+            "auto_complete" to "1"
+        )
+        sort.apiSort?.let { params["sort"] = it.toString() }
+        if (performerOnly) params["performer_only"] = "1"
+        val body = performNativeRequest("audio.search", params)
+            ?: return TrackPage(emptyList(), SearchCursor.Offset(offset), failed = true)
+        val response = VkCatalogParser.response(body)
+        val raw = VkCatalogParser.items(response)
+        val total = VkCatalogParser.total(response)
+        // Advance by what VK RETURNED (blocked rows included), never by the
+        // page size — see PageCursor for why the two differ.
+        val consumed = offset + raw.size
+        val more = raw.isNotEmpty() && (total == null || consumed < total) && consumed < SEARCH_OFFSET_CAP
+        val tracks = raw.mapNotNull { VkCatalogParser.track(it) }.playableOnly()
+        return TrackPage(persistDiscovered(tracks), if (more) SearchCursor.Offset(consumed) else null)
+    }
+
+    override suspend fun searchTracksMore(
+        query: String,
+        sort: TrackSearchSort,
+        performerOnly: Boolean,
+        cursor: SearchCursor
+    ): TrackPage = when (cursor) {
+        is SearchCursor.Offset -> audioSearchPage(query.trim(), sort, performerOnly, cursor.offset)
+        is SearchCursor.Catalog -> {
+            val section = getCatalogSection(cursor.sectionId, cursor.nextFrom)
+            if (section == null) {
+                // Hand back the audio.search cursor, not the catalog one: a
+                // VK-level rejection of this section (expired next_from, API
+                // change) repeats on every retry, so retrying the same cursor
+                // would stall paging forever. The VM de-duplicates the overlap
+                // with what the catalog already showed.
+                TrackPage(emptyList(), SearchCursor.Offset(0), failed = true)
+            } else {
+                val next = section.nextFrom?.let { SearchCursor.Catalog(cursor.sectionId, it) }
+                    ?: SearchCursor.Offset(0)
+                TrackPage(section.blocks.flatMap { it.tracks }.playableOnly(), next)
+            }
+        }
+    }
+
+    override suspend fun searchArtists(query: String): List<VkArtist>? {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        // Null, not empty, on failure: the VM marks the tab loaded on any
+        // non-null answer, so an empty list here would hide artists for this
+        // query until the user retypes it.
+        val body = performNativeRequest("audio.searchArtists", mapOf("q" to q, "count" to "50"))
+            ?: return null
+        return VkCatalogParser.items(VkCatalogParser.response(body))
+            .mapNotNull { VkCatalogParser.artist(it) }
+            .distinctBy { it.id }
+    }
+
+    override suspend fun searchPlaylists(query: String): List<Playlist>? {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        // Official albums first (what people usually mean), then user playlists.
+        val out = mutableListOf<Playlist>()
+        var anyOk = false
+        for (method in listOf("audio.searchAlbums", "audio.searchPlaylists")) {
+            val body = performNativeRequest(method, mapOf("q" to q, "count" to "50")) ?: continue
+            anyOk = true
+            VkCatalogParser.items(VkCatalogParser.response(body))
+                .mapNotNullTo(out) { VkCatalogParser.playlist(it) }
+        }
+        // Null only when BOTH failed (offline): one method that VK keeps
+        // rejecting for this token must not block the other's results forever.
+        if (!anyOk) return null
+        return out.distinctBy { "${it.ownerId}_${it.id}" }
+    }
+
+    override suspend fun getCatalogSection(sectionId: String, startFrom: String?): CatalogPage? {
+        val params = mutableMapOf("section_id" to sectionId)
+        startFrom?.let { params["start_from"] = it }
+        val page = catalogRequest("catalog.getSection", params) ?: return null
+        return page.copy(blocks = page.blocks.map { b ->
+            if (b.tracks.isEmpty()) b else b.copy(tracks = persistDiscovered(b.tracks))
+        })
+    }
+
+    override suspend fun getArtistPage(artistId: String): ArtistPage? {
+        val body = performNativeRequest(
+            "catalog.getAudioArtist",
+            mapOf("artist_id" to artistId, "need_blocks" to "1", "v" to CATALOG_API_VERSION)
+        )
+        val response = body?.let { VkCatalogParser.response(it) }
+        val catalog = VkCatalogParser.catalogPage(response)
+        // The page's own artist shows up as a one-item "artists" block (the
+        // banner); it belongs in the header, not in "similar artists".
+        val blocks = catalog?.blocks.orEmpty()
+            .map { b -> if (b.artists.isEmpty()) b else b.copy(artists = b.artists.filter { it.id != artistId }) }
+            .filter { it.tracks.isNotEmpty() || it.playlists.isNotEmpty() || it.artists.isNotEmpty() }
+            .map { b -> if (b.tracks.isEmpty()) b else b.copy(tracks = persistDiscovered(b.tracks)) }
+        val artist = VkCatalogParser.artistFrom(response, artistId) ?: fetchArtistById(artistId)
+
+        if (blocks.isNotEmpty()) {
+            return ArtistPage(artist ?: VkArtist(artistId, catalog?.title.orEmpty(), null), blocks)
+        }
+        // Catalog unavailable (older token scope, API change): the legacy
+        // per-artist methods still give tracks + albums, just without the
+        // "appears on" / similar-artists blocks.
+        appLogger.w(TAG, "getArtistPage: catalog empty for $artistId, using legacy methods")
+        val tracks = getArtistTracks(artistId, 0)
+        val albumsBody = performNativeRequest(
+            "audio.getAlbumsByArtist",
+            mapOf("artist_id" to artistId, "count" to "100")
+        )
+        val albums = albumsBody?.let { b ->
+            VkCatalogParser.items(VkCatalogParser.response(b)).mapNotNull { VkCatalogParser.playlist(it) }
+        }.orEmpty()
+        val legacy = listOfNotNull(
+            CatalogBlock(title = "Треки", tracks = tracks.tracks).takeIf { tracks.tracks.isNotEmpty() },
+            CatalogBlock(title = "Альбомы", playlists = albums).takeIf { albums.isNotEmpty() }
+        )
+        // An empty page is only trustworthy when both legacy calls answered.
+        // On a flaky network the artist header may still resolve while the
+        // content calls fail; returning ArtistPage(artist, []) then would be
+        // cached by the VM as a final, empty page with no retry.
+        if (legacy.isEmpty() && (tracks.failed || albumsBody == null)) return null
+        if (legacy.isEmpty() && artist == null) return null
+        return ArtistPage(artist ?: VkArtist(artistId, "", null), legacy)
+    }
+
+    private suspend fun fetchArtistById(artistId: String): VkArtist? {
+        val body = performNativeRequest("audio.getArtistById", mapOf("artist_id" to artistId)) ?: return null
+        val response = VkCatalogParser.response(body)
+        return response?.takeIf { it.isJsonObject }?.asJsonObject?.let { VkCatalogParser.artist(it) }
+    }
+
+    override suspend fun getArtistTracks(artistId: String, offset: Int): TrackPage {
+        val body = performNativeRequest(
+            "audio.getAudiosByArtist",
+            mapOf("artist_id" to artistId, "count" to "100", "offset" to offset.toString())
+        ) ?: return TrackPage(emptyList(), SearchCursor.Offset(offset), failed = true)
+        val response = VkCatalogParser.response(body)
+        val raw = VkCatalogParser.items(response)
+        val total = VkCatalogParser.total(response)
+        val consumed = offset + raw.size
+        val more = raw.isNotEmpty() && (total == null || consumed < total) && consumed < 5_000
+        // Blocked rows are kept here (like playlists): TrackCard badges them.
+        val tracks = persistDiscovered(raw.mapNotNull { VkCatalogParser.track(it) })
+        return TrackPage(tracks, if (more) SearchCursor.Offset(consumed) else null)
+    }
+
+    override suspend fun getSimilarTracks(track: TrackObject): List<TrackObject> {
+        val id = track.id ?: return emptyList()
+        // INVARIANT 3: local tracks have no VK identity to seed recommendations.
+        if (!vkTrackId.matches(id)) return emptyList()
+        val body = performNativeRequest(
+            "audio.getRecommendations",
+            mapOf("target_audio" to id, "count" to "100", "shuffle" to "0")
+        ) ?: return emptyList()
+        val tracks = VkCatalogParser.items(VkCatalogParser.response(body))
+            .mapNotNull { VkCatalogParser.track(it) }
+            .playableOnly()
+            .filter { it.id != id }
+            .distinctBy { it.id }
+        return persistDiscovered(tracks)
+    }
+
+    /**
+     * Artist credits per track id. A track's credits never change, and the menu
+     * action is often repeated (open artist, back, open again), so a small
+     * in-memory cache saves the audio.getById round-trip.
+     */
+    private val trackArtistsCache = object : LinkedHashMap<String, List<VkArtist>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<VkArtist>>?) = size > 200
+    }
+
+    override suspend fun getTrackArtists(track: TrackObject): List<VkArtist> {
+        val id = track.id ?: return emptyList()
+        if (!vkTrackId.matches(id)) return emptyList()
+        synchronized(trackArtistsCache) { trackArtistsCache[id] }?.let { return it }
+        val body = performNativeRequest("audio.getById", mapOf("audios" to id)) ?: return emptyList()
+        val item = VkCatalogParser.items(VkCatalogParser.response(body)).firstOrNull() ?: return emptyList()
+        val artists = VkCatalogParser.trackArtists(item)
+        if (artists.isNotEmpty()) synchronized(trackArtistsCache) { trackArtistsCache[id] = artists }
+        return artists
     }
 
     // ── Friends API response shapes ───────────────────────────────────────────

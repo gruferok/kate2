@@ -30,7 +30,9 @@ import com.katplus.app.ui.theme.Pink
 import com.katplus.app.ui.theme.Surface
 import com.katplus.app.ui.theme.Void
 import com.katplus.app.ui.theme.White
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-screen log viewer. Reads the file via [AppLogger.snapshot] and refreshes
@@ -45,7 +47,16 @@ fun LogViewerScreen(
 ) {
     val context = LocalContext.current
     val tick by logger.changeTick.collectAsStateWithLifecycle()
-    val content by remember(tick) { mutableStateOf(logger.snapshot()) }
+    // The log file can be ~1 MiB and changeTick fires on every appended line;
+    // reading it inside composition blocked the UI thread on each tick. Load it
+    // off-main instead. null = first read still in flight (so the "empty log"
+    // placeholder doesn't flash before the real content arrives).
+    var loadedContent by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tick) {
+        loadedContent = withContext(Dispatchers.IO) { logger.snapshot() }
+    }
+    val content = loadedContent ?: ""
+    val lineCount = remember(content) { content.lines().size }
     val scrollState = rememberScrollState()
     var showClearConfirm by remember { mutableStateOf(false) }
     var shipStatus by remember { mutableStateOf<String?>(null) }
@@ -136,7 +147,10 @@ fun LogViewerScreen(
             )
         }
 
-        if (content.isBlank()) {
+        if (loadedContent == null) {
+            // First snapshot still loading — keep the body empty.
+            Spacer(modifier = Modifier.weight(1f))
+        } else if (content.isBlank()) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
@@ -161,7 +175,7 @@ fun LogViewerScreen(
                 )
             }
             Text(
-                text = "${content.lines().size} строк · ${content.length / 1024} KB",
+                text = "$lineCount строк · ${content.length / 1024} KB",
                 style = MaterialTheme.typography.bodySmall,
                 color = Gray,
                 modifier = Modifier.padding(8.dp)

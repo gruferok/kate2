@@ -12,6 +12,7 @@ import coil.request.ImageRequest
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.katplus.app.data.cache.CoverCacheKey
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -29,9 +30,13 @@ import java.util.concurrent.Executors
 @UnstableApi
 class CoilBitmapLoader(private val context: Context) : BitmapLoader {
 
-    // decodeBitmap is only hit when artworkData bytes are set (we never set
-    // them), but keep the decode off the main thread regardless.
-    private val decodeExecutor = Executors.newSingleThreadExecutor()
+    private companion object {
+        // decodeBitmap is only hit when artworkData bytes are set (we never set
+        // them), but keep the decode off the main thread regardless. Shared
+        // per process: a per-instance executor was never shut down, so every
+        // service re-creation leaked one idle thread.
+        val decodeExecutor: ExecutorService by lazy { Executors.newSingleThreadExecutor() }
+    }
 
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
         val future = SettableFuture.create<Bitmap>()

@@ -73,4 +73,38 @@ class PageCursorTest {
     fun `first page of a single-page list stops`() {
         assertFalse(cont(consumed = 7, received = 7, reportedTotal = 7))
     }
+
+    // ── sweepComplete: may a finished sweep drive deletes? ──────────────────
+
+    @Test
+    fun `sweep that reached the total is complete`() {
+        assertTrue(PageCursor.sweepComplete(consumed = 250, reportedTotal = 250, hardCap = 10_000))
+    }
+
+    @Test
+    fun `sweep ended by a short page without a total is complete`() {
+        assertTrue(PageCursor.sweepComplete(consumed = 40, reportedTotal = null, hardCap = 10_000))
+    }
+
+    @Test
+    fun `sweep ended by an empty page below the total is complete`() {
+        // VK's count includes hidden items it never returns; the empty page is
+        // its end signal. Calling this partial would block pruning forever.
+        assertTrue(PageCursor.sweepComplete(consumed = 180, reportedTotal = 250, hardCap = 10_000))
+    }
+
+    @Test
+    fun `sweep cut by the hard cap below the total is partial`() {
+        assertFalse(PageCursor.sweepComplete(consumed = 10_000, reportedTotal = 12_345, hardCap = 10_000))
+    }
+
+    @Test
+    fun `sweep cut by the hard cap without a total is partial`() {
+        assertFalse(PageCursor.sweepComplete(consumed = 10_000, reportedTotal = null, hardCap = 10_000))
+    }
+
+    @Test
+    fun `list exactly as long as the hard cap is complete`() {
+        assertTrue(PageCursor.sweepComplete(consumed = 10_000, reportedTotal = 10_000, hardCap = 10_000))
+    }
 }

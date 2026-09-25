@@ -166,8 +166,26 @@ interface TrackDao {
     @Query("UPDATE tracks SET isCached = 0, localFilePath = NULL WHERE isCached = 1 AND localFilePath LIKE 'http%' AND id NOT LIKE 'local:%'")
     suspend fun resetPhantomCacheFlags(): Int
 
-    @Query("UPDATE tracks SET isCached = 0, localFilePath = NULL WHERE isCached = 1")
+    /**
+     * "Clear all cache" flag reset. This only un-points rows; it deletes
+     * nothing. DownloadManager.clearAllCache must delete the VK files these
+     * rows point at BEFORE calling it, or the bytes are orphaned under
+     * /sdcard/EMO and a re-download lands beside them as "(2)".
+     *
+     * `local:` imports are excluded: their bytes are the user's own imported
+     * file, which clear-cache never deletes, so they are still there. Nulling
+     * localFilePath would drop them out of the EMO tree rebuild and make
+     * "remove" forget to delete the file, orphaning it.
+     */
+    @Query("UPDATE tracks SET isCached = 0, localFilePath = NULL WHERE isCached = 1 AND id NOT LIKE 'local:%'")
     suspend fun markAllUncached(): Int
+
+    /**
+     * Total row count. CacheRecovery's "is the DB wiped?" signal — a cached-row
+     * count can't tell a wipe apart from a user who simply has no downloads.
+     */
+    @Query("SELECT COUNT(*) FROM tracks")
+    suspend fun countAll(): Int
 }
 
 /** Projection row for [TrackDao.getCustomCoversByIds]. */

@@ -39,15 +39,41 @@ class GDriveClient @Inject constructor(
     fun nowIso(): String = isoFmt.get()!!.format(Date())
 
     /**
+     * Memoized result of [ensureDeviceFolderTree]. The tree is walked with 4
+     * list/create calls, and the poller asks for it twice per 60 s cycle
+     * (config + info) — ~8 extra HTTPS requests a minute for an id that never
+     * changes. Callers drop it via [invalidateDeviceFolder] when a find/upload
+     * in that folder fails (folder trashed, account switched); the TTL bounds
+     * staleness for callers that never see such a failure.
+     */
+    private class DeviceFolder(val deviceId: String, val folderId: String, val atMs: Long)
+    @Volatile private var deviceFolder: DeviceFolder? = null
+
+    /** Forget the memoized device folder; the next [ensureDeviceFolderTree] re-walks Drive. */
+    fun invalidateDeviceFolder() {
+        deviceFolder = null
+    }
+
+    /**
      * Finds or creates the folder tree EMO/<deviceId>/logs and EMO/<deviceId>/reports.
      * Returns the <deviceId> folder ID, or null on failure.
      */
     suspend fun ensureDeviceFolderTree(accessToken: String, deviceId: String): String? =
         withContext(Dispatchers.IO) {
+            deviceFolder?.let { m ->
+                if (m.deviceId == deviceId && System.currentTimeMillis() - m.atMs < DEVICE_FOLDER_TTL_MS) {
+                    return@withContext m.folderId
+                }
+            }
             val emoId = findOrCreateFolder(accessToken, "EMO", null) ?: return@withContext null
             val deviceFolderId = findOrCreateFolder(accessToken, deviceId, emoId) ?: return@withContext null
-            findOrCreateFolder(accessToken, "logs", deviceFolderId)
-            findOrCreateFolder(accessToken, "reports", deviceFolderId)
+            val logsOk = findOrCreateFolder(accessToken, "logs", deviceFolderId) != null
+            val reportsOk = findOrCreateFolder(accessToken, "reports", deviceFolderId) != null
+            // Only a fully-built tree is remembered, so a failed subfolder
+            // create is retried on the next call instead of being skipped.
+            if (logsOk && reportsOk) {
+                deviceFolder = DeviceFolder(deviceId, deviceFolderId, System.currentTimeMillis())
+            }
             deviceFolderId
         }
 
@@ -196,6 +222,7 @@ class GDriveClient @Inject constructor(
 
     companion object {
         private const val TAG = "GDriveClient"
+        private const val DEVICE_FOLDER_TTL_MS = 30 * 60_000L
         private fun encode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
     }
 }

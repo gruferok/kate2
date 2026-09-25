@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.imageLoader
@@ -80,36 +79,60 @@ fun TrackCover(
      */
     coverId: String? = null
 ) {
+    val context = LocalContext.current
     // emo_logo is a square opaque JPG; used (Crop, full-bleed) as both the
-    // "no cover" fallback and the load-error image. Using Coil's fallback/error
-    // painters instead of an onState callback avoids a per-item recomposition
-    // on every image load — important for smooth fling in long lists.
-    val logo = painterResource(R.drawable.emo_logo)
-    val model = coverModel(coverUrl)
-    val stableKey = coverId?.takeIf { it.isNotBlank() && model is String }
-        ?.let { com.katplus.app.data.cache.CoverCacheKey.track(it) }
-    val request = ImageRequest.Builder(LocalContext.current)
-        .data(model)
-        .size(132)
-        .apply {
-            if (stableKey != null) {
-                memoryCacheKey(stableKey)
-                diskCacheKey(stableKey)
+    // "no cover" fallback and the load-error image. It rides on the request as
+    // Coil drawable resources rather than a painterResource(): that decoded the
+    // JPG on the main thread for every row that entered composition, while
+    // Coil only resolves it for a row that actually needs it, through the
+    // Resources drawable cache (decoded once, then shared). Using
+    // Coil's fallback/error instead of an onState callback also avoids a
+    // per-item recomposition on every image load — important for smooth fling.
+    // The request is remembered so a recomposing row doesn't rebuild it (and
+    // AsyncImage sees an equal model and skips).
+    val request = remember(coverUrl, coverId, context) {
+        val model = coverModel(coverUrl)
+        val stableKey = coverId?.takeIf { it.isNotBlank() && model is String }
+            ?.let { com.katplus.app.data.cache.CoverCacheKey.track(it) }
+        ImageRequest.Builder(context)
+            .data(model)
+            .size(132)
+            .apply {
+                if (stableKey != null) {
+                    memoryCacheKey(stableKey)
+                    diskCacheKey(stableKey)
+                }
             }
-        }
-        .crossfade(true)
-        .build()
+            .error(R.drawable.emo_logo)
+            .fallback(R.drawable.emo_logo)
+            .crossfade(true)
+            .build()
+    }
     AsyncImage(
         model = request,
         contentDescription = null,
         modifier = modifier
             .clip(RoundedCornerShape(cornerDp.dp))
             .background(Layer),
-        contentScale = ContentScale.Crop,
-        error = logo,
-        fallback = logo
+        contentScale = ContentScale.Crop
     )
 }
+
+/**
+ * Navigation actions of the track context sheet ("Похожие треки",
+ * "Перейти к исполнителю"). Provided once in MainScreen via
+ * [LocalTrackMenuActions] so every TrackCard on every screen gets them
+ * without each screen threading two more callbacks through its rows.
+ * Read only while the sheet is open, so rows pay nothing for it.
+ */
+@Stable
+class TrackMenuActions(
+    val onSimilar: (com.katplus.app.data.remote.model.TrackObject) -> Unit,
+    val onArtist: (com.katplus.app.data.remote.model.TrackObject) -> Unit
+)
+
+/** Null outside MainScreen (previews, the login flow): the sheet just omits the rows. */
+val LocalTrackMenuActions = staticCompositionLocalOf<TrackMenuActions?> { null }
 
 /**
  * Hosts the reorderable drag handle for one list row.
@@ -414,18 +437,16 @@ fun TrackCard(
                 modifier = Modifier.size(20.dp)
             )
         }
-        // 3-dot menu only appears in reorderable lists, where long-press is
-        // taken by drag and would otherwise lose access to the context sheet
-        // (Add to queue / Remove from my music / Select multiple).
-        if (inReorderableList) {
-            RowIconButton(onClick = { showSheet = true }) {
-                Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "More",
-                    tint = Gray,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+        // 3-dot menu on every row: it's the discoverable way into the context
+        // sheet (long-press is invisible, and in reorderable lists it's taken
+        // by drag anyway).
+        RowIconButton(onClick = { showSheet = true }) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = "Ещё",
+                tint = Gray,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 
@@ -433,6 +454,7 @@ fun TrackCard(
         // skipPartiallyExpanded: open at full content height immediately so the
         // last row (e.g. "Выбрать несколько") isn't clipped at a half detent.
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val menuActions = LocalTrackMenuActions.current
         ModalBottomSheet(
             onDismissRequest = { showSheet = false },
             sheetState = sheetState,
@@ -489,6 +511,62 @@ fun TrackCard(
                         Spacer(modifier = Modifier.width(16.dp))
                         Text(
                             text = "Добавить в очередь",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = White
+                        )
+                    }
+                }
+                // VK has no recommendations for tracks it doesn't know, so
+                // local imports don't get "similar".
+                if (menuActions != null && track.id != null && !track.id.startsWith("local:")) {
+                    HorizontalDivider(color = Border)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showSheet = false
+                                menuActions.onSimilar(track)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = Blush,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Text(
+                            text = "Похожие треки",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = White
+                        )
+                    }
+                }
+                // Local tracks still get this row: the handler falls back to a
+                // search by the artist name when VK has no artist card.
+                if (menuActions != null && !track.artist.isNullOrBlank()) {
+                    HorizontalDivider(color = Border)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showSheet = false
+                                menuActions.onArtist(track)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = null,
+                            tint = Blush,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Text(
+                            text = "Перейти к исполнителю",
                             style = MaterialTheme.typography.bodyLarge,
                             color = White
                         )
@@ -763,6 +841,9 @@ fun DynamicBackground(
             val request = ImageRequest.Builder(context)
                 .data(coverModel(imageUrl))
                 .allowHardware(false)
+                // Two colours don't need the full-resolution art; a small
+                // bitmap keeps both the decode and the palette pass cheap.
+                .size(128)
                 .apply {
                     if (!coverId.isNullOrBlank() && imageUrl.startsWith("http", ignoreCase = true)) {
                         diskCacheKey(com.katplus.app.data.cache.CoverCacheKey.track(coverId))
@@ -777,7 +858,12 @@ fun DynamicBackground(
             if (result is SuccessResult) {
                 val bitmap = (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                 if (bitmap != null) {
-                    val palette = Palette.from(bitmap).generate()
+                    // generate() quantises every pixel; LaunchedEffect runs on
+                    // Main, where that cost lands as a dropped frame on each
+                    // track change.
+                    val palette = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        Palette.from(bitmap).generate()
+                    }
                     accentColor = getDominantColor(palette)
                     backgroundColor = getDarkVibrantColor(palette)
                 }

@@ -41,4 +41,21 @@ object PageCursor {
         // No total to compare against: a short page is the only end signal.
         return received >= pageSize
     }
+
+    /**
+     * Whether a sweep that stopped on [shouldContinue] (no page FAILED — that
+     * case is incomplete by definition) saw the whole list, i.e. whether the
+     * result may drive deletes.
+     *
+     * Below [hardCap] every stop is VK's own end signal: total reached, a short
+     * page without a total, or an empty page. The empty page is trusted even
+     * when `count` claims more — VK's total includes deleted/hidden items it
+     * never hands out, so treating that stop as "partial" would block every
+     * prune and playlist reset for such accounts forever. Only the cap is our
+     * cut, and it is complete only if VK's total confirms nothing lay beyond it.
+     */
+    fun sweepComplete(consumed: Int, reportedTotal: Int?, hardCap: Int): Boolean {
+        if (consumed < hardCap) return true
+        return reportedTotal != null && consumed >= reportedTotal
+    }
 }

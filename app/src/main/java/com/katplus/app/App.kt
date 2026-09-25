@@ -75,6 +75,9 @@ class App : Application(), Configuration.Provider, ImageLoaderFactory {
     @Inject
     lateinit var networkAvailability: com.katplus.app.data.cache.NetworkAvailability
 
+    @Inject
+    lateinit var lanSync: com.katplus.app.sync.LanSyncManager
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var debounceJob: Job? = null
     private val autoShipExcludedTags = setOf(
@@ -149,6 +152,9 @@ class App : Application(), Configuration.Provider, ImageLoaderFactory {
             override fun onStart(owner: LifecycleOwner) {
                 logger.i("App", "lifecycle onStart → poller.start() + migration retry")
                 remoteConfigPoller.start()
+                // LAN sync beacons/listener only while visible (battery); an
+                // active follow/remote session keeps the sockets up past onStop.
+                lanSync.setForeground(true)
                 tryStorageMigration()
                 // Replay any playlist add/remove made while offline. Foreground
                 // is the moment connectivity is most likely back; cheap no-op
@@ -161,6 +167,7 @@ class App : Application(), Configuration.Provider, ImageLoaderFactory {
             override fun onStop(owner: LifecycleOwner) {
                 logger.i("App", "lifecycle onStop → poller.stop()")
                 remoteConfigPoller.stop()
+                lanSync.setForeground(false)
             }
         })
 

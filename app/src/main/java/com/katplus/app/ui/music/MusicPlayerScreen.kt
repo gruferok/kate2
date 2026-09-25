@@ -1,5 +1,6 @@
 package com.katplus.app.ui.music
 
+import kotlinx.coroutines.flow.filterNotNull
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -32,7 +33,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -49,12 +49,14 @@ import com.katplus.app.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun MusicPlayerScreen(viewModel: MusicViewModel = sharedMusicViewModel(), onClose: () -> Unit = {}) {
+fun MusicPlayerScreen(
+    viewModel: MusicViewModel = sharedMusicViewModel(),
+    onClose: () -> Unit = {},
+    onOpenDevices: () -> Unit = {}
+) {
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val playbackProgress by viewModel.playbackProgress.collectAsStateWithLifecycle()
-    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
-    val infoMessage by viewModel.infoMessage.collectAsStateWithLifecycle()
     val shuffleEnabled by viewModel.shuffleEnabled.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val playQueue by viewModel.playQueue.collectAsStateWithLifecycle()
@@ -72,16 +74,18 @@ fun MusicPlayerScreen(viewModel: MusicViewModel = sharedMusicViewModel(), onClos
     var eqMode by remember { mutableStateOf<String?>(null) }
     var showEqChooser by remember { mutableStateOf(false) }
 
-    LaunchedEffect(errorMessage) {
-        errorMessage?.let {
-            snackbarHostState.showSnackbar(message = it, duration = SnackbarDuration.Short)
+    // Clear before showing (see MainScreen): a message must be consumed by
+    // exactly one snackbar host even if this screen leaves mid-snackbar.
+    LaunchedEffect(Unit) {
+        viewModel.errorMessage.filterNotNull().collect {
             viewModel.clearErrorMessage()
+            snackbarHostState.showSnackbar(message = it, duration = SnackbarDuration.Short)
         }
     }
-    LaunchedEffect(infoMessage) {
-        infoMessage?.let {
-            snackbarHostState.showSnackbar(message = it, duration = SnackbarDuration.Short)
+    LaunchedEffect(Unit) {
+        viewModel.infoMessage.filterNotNull().collect {
             viewModel.clearInfoMessage()
+            snackbarHostState.showSnackbar(message = it, duration = SnackbarDuration.Short)
         }
     }
 
@@ -89,6 +93,9 @@ fun MusicPlayerScreen(viewModel: MusicViewModel = sharedMusicViewModel(), onClos
     // here (instead of routing) keeps state-restoration trivial — when the
     // user backs out, the player is exactly where they left it.
     if (eqMode != null) {
+        // System Back must close the EQ overlay like its arrow does, not pop
+        // the whole player route.
+        androidx.activity.compose.BackHandler { eqMode = null }
         EqualizerScreen(
             viewModel = viewModel,
             trackId = if (eqMode == "__global__") null else eqMode,
@@ -181,6 +188,16 @@ fun MusicPlayerScreen(viewModel: MusicViewModel = sharedMusicViewModel(), onClos
                                 fontWeight = FontWeight.Medium
                             )
                         }
+                        // LAN sync: other devices, handoff, "Слушать вместе".
+                        val following by viewModel.lanSync.followingPeerId.collectAsStateWithLifecycle()
+                        IconButton(onClick = onOpenDevices) {
+                            Icon(
+                                imageVector = Icons.Filled.Devices,
+                                contentDescription = "Устройства",
+                                tint = if (following != null) Pink else White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                         // EQ toggle: chooses between editing the global
                         // profile and the current track's override.
                         IconButton(onClick = { showEqChooser = true }) {
@@ -229,7 +246,8 @@ fun MusicPlayerScreen(viewModel: MusicViewModel = sharedMusicViewModel(), onClos
 /**
  * Side-panel queue. Shows every track currently queued; the row at
  * [currentIndex] is highlighted and labelled "Сейчас играет". Tapping any row
- * jumps playback to that track; the X button removes it from the queue.
+ * jumps playback to that track; the X button removes it from the queue
+ * (every row except the playing one).
  * Long-press on a row's cover starts a drag-reorder. Each row also exposes
  * a "library-add" icon when the track isn't yet in the user's VK library.
  */
@@ -400,13 +418,20 @@ private fun QueueRow(
                 )
             }
         }
-        IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
-            Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = "Remove from queue",
-                tint = Gray,
-                modifier = Modifier.size(20.dp)
-            )
+        // No remove on the playing row: removing it shifts the next track into
+        // the current slot, and the next advance (queueIndex + 1) then skips
+        // that track. A same-size spacer keeps the rows aligned.
+        if (isCurrent) {
+            Spacer(modifier = Modifier.size(36.dp))
+        } else {
+            IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Remove from queue",
+                    tint = Gray,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
@@ -465,8 +490,15 @@ fun ExpandedPlayer(
         label = "bloomAlpha"
     )
 
-    // Combine snap + breath: breath is only applied when playing
-    val combinedScale = snapScale * if (isPlaying) breathScale else 1.0f
+    // Combine snap + breath: breath is only applied when playing. Read inside
+    // graphicsLayer's block (draw phase), NOT here in composition: breathScale
+    // changes every frame, and reading it during composition recomposed the
+    // whole ExpandedPlayer every frame while playing.
+    val coverScale = Modifier.graphicsLayer {
+        val s = snapScale * (if (isPlaying) breathScale else 1.0f)
+        scaleX = s
+        scaleY = s
+    }
 
     // Blush-to-peach gradient brush reused for play button and slider thumb
     val blushPeachGradient = Brush.linearGradient(
@@ -516,7 +548,7 @@ fun ExpandedPlayer(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize(0.85f)
-                        .scale(combinedScale)
+                        .then(coverScale)
                         .clip(RoundedCornerShape(16.dp))
                 )
             } else {
@@ -547,7 +579,7 @@ fun ExpandedPlayer(
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxSize(0.85f)
-                        .scale(combinedScale)
+                        .then(coverScale)
                         .clip(RoundedCornerShape(16.dp)),
                     contentScale = ContentScale.Crop
                 )

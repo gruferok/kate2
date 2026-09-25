@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.LibraryAddCheck
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.MusicNote
@@ -59,6 +60,7 @@ import com.vkontakte.music.BuildConfig
 @Composable
 fun LibraryScreen(
     onNavigateDownloads: () -> Unit = {},
+    onNavigateDevices: () -> Unit = {},
     viewModel: MusicViewModel = sharedMusicViewModel()
 ) {
     val tracks by viewModel.libraryTracks.collectAsStateWithLifecycle()
@@ -131,6 +133,9 @@ fun LibraryScreen(
     }
 
     if (showLogs) {
+        // System Back closes the log viewer like its arrow does instead of
+        // leaving the Library route (or the app) altogether.
+        androidx.activity.compose.BackHandler { showLogs = false }
         LogViewerScreen(
             logger = viewModel.logger,
             shipper = viewModel.remoteLogShipper,
@@ -184,6 +189,13 @@ fun LibraryScreen(
                         imageVector = Icons.Default.Settings,
                         contentDescription = "Settings",
                         tint = Gray
+                    )
+                }
+                IconButton(onClick = onNavigateDevices) {
+                    Icon(
+                        imageVector = Icons.Default.Devices,
+                        contentDescription = "Устройства",
+                        tint = Blush
                     )
                 }
                 IconButton(onClick = onNavigateDownloads) {
@@ -438,10 +450,14 @@ private fun SettingsDialog(
     val mp3ConversionStatus by viewModel.mp3ConversionStatus.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
 
-    // Re-check the permission flag every time the dialog re-composes (so a
-    // user returning from the Settings → "All files access" screen gets an
-    // updated "Включено" indicator without re-opening the dialog).
-    LaunchedEffect(Unit) { viewModel.refreshStoragePermission() }
+    // Re-check the permission flag when the dialog opens AND on every resume
+    // while it is open, so a user returning from the Settings → "All files
+    // access" screen gets an updated indicator without re-opening the dialog.
+    // (A LaunchedEffect(Unit) ran only once; ON_RESUME is also delivered on
+    // first composition, which covers the "dialog opens" case.)
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshStoragePermission()
+    }
 
     var showReportDialog by remember { mutableStateOf(false) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
