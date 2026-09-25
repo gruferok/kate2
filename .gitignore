@@ -20,6 +20,7 @@ local.properties
 # --- Agent tooling (per-machine, may hold API keys) --------------------------
 .claude/settings.local.json
 .claude/worktrees/
+.claude/office/
 .openclaude-profile.json
 repomix.config.json
 repomix-output.txt
