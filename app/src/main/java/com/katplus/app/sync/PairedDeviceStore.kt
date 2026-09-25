@@ -71,8 +71,27 @@ class PairedDeviceStore @Inject constructor(@ApplicationContext context: Context
         prefs.edit().putString(KEY_PAIRED, SyncProtocol.gson.toJson(list)).apply()
     }
 
-    private companion object {
-        const val KEY_DEVICE_ID = "device_id"
-        const val KEY_PAIRED = "paired_devices"
+    /**
+     * User trim ("Задержка звука") added to the automatic output-latency
+     * estimate. Per device, not per peer: it describes THIS device's speakers.
+     */
+    private val _latencyTrimMs = MutableStateFlow(
+        prefs.getInt(KEY_LATENCY_TRIM, 0).coerceIn(LATENCY_TRIM_MIN_MS, LATENCY_TRIM_MAX_MS)
+    )
+    val latencyTrimMs: StateFlow<Int> = _latencyTrimMs.asStateFlow()
+
+    fun setLatencyTrim(ms: Int) {
+        val v = ms.coerceIn(LATENCY_TRIM_MIN_MS, LATENCY_TRIM_MAX_MS)
+        if (_latencyTrimMs.value == v) return
+        _latencyTrimMs.value = v
+        prefs.edit().putInt(KEY_LATENCY_TRIM, v).apply()
+    }
+
+    companion object {
+        const val LATENCY_TRIM_MIN_MS = -300
+        const val LATENCY_TRIM_MAX_MS = 500
+        private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_PAIRED = "paired_devices"
+        private const val KEY_LATENCY_TRIM = "out_latency_trim_ms"
     }
 }

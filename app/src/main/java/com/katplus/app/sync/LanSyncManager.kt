@@ -3,11 +3,16 @@
 package com.katplus.app.sync
 
 import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import com.google.gson.JsonObject
 import com.katplus.app.data.local.dao.TrackDao
 import com.katplus.app.data.local.entity.TrackEntity
 import com.katplus.app.data.log.AppLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +27,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -43,7 +50,9 @@ data class RemoteNowPlaying(
     /** Local [SyncClock] time the state arrived — for simple UI extrapolation. */
     val receivedAtMs: Long,
     val queueIndex: Int,
-    val queueLength: Int
+    val queueLength: Int,
+    /** Peer's audio output latency (docs 6.5), already clamped to a sane range. */
+    val outLatencyMs: Long = 0L
 ) {
     fun positionAt(localNowMs: Long): Long {
         val p = positionMs + if (playing) (localNowMs - receivedAtMs) else 0L
@@ -98,8 +107,21 @@ class LanSyncManager @Inject constructor(
     private val logger: AppLogger,
     private val trackDao: TrackDao
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // The handler is the last line of defence: without it any Throwable that
+    // escapes a handler (an Error slips past `catch (Exception)`) reaches the
+    // thread's default handler and kills the app, playback included.
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO +
+            CoroutineExceptionHandler { _, e -> logger.e(TAG, "uncaught in LAN sync", e) }
+    )
     private val serial = Dispatchers.IO.limitedParallelism(1)
+    /**
+     * runFollow suspends (player snapshot, applying the decision on Main), so
+     * on [serial] two runs can interleave; the second would then decide on a
+     * snapshot taken before the first one's track switch and count a bogus
+     * switch failure.
+     */
+    private val followMutex = Mutex()
 
     val myId: String get() = store.deviceId
     val myName: String get() = store.deviceName
@@ -110,6 +132,13 @@ class LanSyncManager @Inject constructor(
     private val lastConnectAttempt = ConcurrentHashMap<String, Long>()
     private val nextPingAt = ConcurrentHashMap<PeerConnection, Long>()
     private val pendingOk = ConcurrentHashMap<String, String>()
+    /**
+     * Paired ids whose key the peer rejected (not_paired / auth_failed). We
+     * stop auto-connecting to them — otherwise every 10 s dial ends in the
+     * same failure and toast — until they are re-paired, forgotten, or
+     * authenticate on a connection they open themselves.
+     */
+    private val authBlocked: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val _peers = MutableStateFlow<List<SyncPeer>>(emptyList())
     val peers: StateFlow<List<SyncPeer>> = _peers.asStateFlow()
@@ -161,7 +190,17 @@ class LanSyncManager @Inject constructor(
     }
 
     fun detachPlayer(b: SyncPlayerBridge) {
-        if (bridge === b) bridge = null
+        if (bridge !== b) return
+        bridge = null
+        // Without a player there is nothing left to mirror the leader into,
+        // and lastLocalPlaying would otherwise keep the listener (and the
+        // "session active" state) alive forever after the VM is gone.
+        scope.launch(serial) {
+            if (bridge != null) return@launch // a newer VM attached meanwhile
+            stopFollowInternal(notifyLeader = true)
+            lastLocalPlaying = false
+            evaluateRunState()
+        }
     }
 
     private fun hasActiveSession(): Boolean {
@@ -209,8 +248,14 @@ class LanSyncManager @Inject constructor(
         acceptJob = scope.launch(Dispatchers.IO) {
             while (isActive && !ss.isClosed) {
                 val s = try { ss.accept() } catch (_: Exception) { break }
-                val unauth = conns.count { it.phase != PeerConnection.Phase.READY }
-                if (unauth >= 8) { runCatching { s.close() }; continue }
+                // Only PRE-AUTH links are bounded (docs 3.3), and per source
+                // address: a global 8 turned away legitimate peers whenever many
+                // devices reconnected at once. Ready links are unlimited.
+                val host = s.inetAddress?.hostAddress
+                val unauth = conns.filter { it.phase != PeerConnection.Phase.READY }
+                if (unauth.size >= MAX_PREAUTH_TOTAL || unauth.count { it.remoteHost == host } >= MAX_PREAUTH_PER_HOST) {
+                    runCatching { s.close() }; continue
+                }
                 runCatching { s.tcpNoDelay = true }
                 register(PeerConnection(s, isClient = false))
             }
@@ -270,7 +315,8 @@ class LanSyncManager @Inject constructor(
             queueLength = snap.queue.size,
             repeat = snap.repeat,
             shuffle = snap.shuffle,
-            localTrack = local
+            localTrack = local,
+            outLatencyMs = outLatencyMs()
         )
     }
 
@@ -283,7 +329,7 @@ class LanSyncManager @Inject constructor(
         val snap = snapshotOnMain()
         if (snap == null) {
             c.sendSigned(StateMsg(reason = reason, track = null, playing = false, positionMs = 0, atMs = SyncClock.now(),
-                queueIndex = -1, queueLength = 0, repeat = 0, shuffle = false))
+                queueIndex = -1, queueLength = 0, repeat = 0, shuffle = false, outLatencyMs = outLatencyMs()))
             return
         }
         c.sendSigned(buildState(snap, reason))
@@ -337,6 +383,7 @@ class LanSyncManager @Inject constructor(
         if (foreground || hasActiveSession()) {
             for (d in discovered.values) {
                 if (!store.isPaired(d.deviceId)) continue
+                if (d.deviceId in authBlocked) continue
                 if (liveConnFor(d.deviceId) != null) continue
                 val last = lastConnectAttempt[d.deviceId] ?: 0L
                 if (now - last < 10_000L) continue
@@ -483,7 +530,8 @@ class LanSyncManager @Inject constructor(
         c.peerPlatform = o.str("platform")
         c.peerNonce = nonce
         o.long("ts")?.let { c.clock.seed(it - SyncClock.now()) }
-        store.rename(id, c.peerName!!)
+        // No store.rename here: hello is unauthenticated, so anyone could
+        // relabel a paired device. onReady renames once the key checked out.
 
         if (c.isPairRequester) {
             c.phase = PeerConnection.Phase.UNAUTH
@@ -525,7 +573,14 @@ class LanSyncManager @Inject constructor(
             is SecureChannel.Verify.Fatal -> {
                 val code = if (!c.receivedAuth) ErrorCodes.AUTH_FAILED else v.code
                 c.sendPlain(ErrorMsg(code = code))
-                if (!c.receivedAuth) _messages.tryEmit("«${c.peerName}»: ошибка проверки ключа — сопрягите заново")
+                if (!c.receivedAuth) {
+                    // Keys differ: every retry fails the same way, so stop
+                    // dialling it and say so once, not every 10 s.
+                    val pid = c.peerId
+                    if (pid == null || authBlocked.add(pid)) {
+                        _messages.tryEmit("«${c.peerName}»: ошибка проверки ключа — сопрягите заново")
+                    }
+                }
                 closeConn(c)
             }
             is SecureChannel.Verify.Stale -> logger.w(TAG, "stale frame from ${c.peerName} ts=${v.ts}")
@@ -548,6 +603,10 @@ class LanSyncManager @Inject constructor(
         c.phase = PeerConnection.Phase.READY
         val pid = c.peerId ?: return
         logger.i(TAG, "ready with ${c.peerName} ($pid) client=${c.isClient}")
+        // Authenticated: the keys match again, and the name now comes from a
+        // peer that proved it holds the pairing key.
+        authBlocked.remove(pid)
+        c.peerName?.let { store.rename(pid, it) }
         // Tie-break (docs 3.2): keep the link whose client id is smaller.
         val same = conns.filter { it.phase == PeerConnection.Phase.READY && it.peerId == pid }
         if (same.size > 1) {
@@ -590,10 +649,24 @@ class LanSyncManager @Inject constructor(
                 if (on) {
                     c.peerSubscribed = true
                     sendState(c, "reply")
-                    _messages.tryEmit("«${c.peerName}» слушает вместе с вами")
+                    val pid = c.peerId
+                    if (pid != null && _followingPeerId.value == pid) {
+                        // Mutual follow (both pressed "Следовать" at once, or a
+                        // peer sent `lead` without ending its own follow first).
+                        // Each side would mirror the other forever. Tie-break
+                        // (docs 6.9): the ordinally larger deviceId stops
+                        // following; both apply it, so one direction survives.
+                        if (myId > pid) {
+                            stopFollowInternal(notifyLeader = true)
+                            _messages.tryEmit("«${c.peerName}» тоже включил синхронизацию — теперь вы ведёте")
+                        }
+                    } else {
+                        _messages.tryEmit("«${c.peerName}» слушает вместе с вами")
+                    }
                 }
                 publish(); evaluateRunState()
             }
+            "lead" -> onLead(c, o)
             "state" -> onState(c, o)
             "cmd" -> onCmd(c, o)
             "play_queue" -> onPlayQueue(c, o)
@@ -626,14 +699,21 @@ class LanSyncManager @Inject constructor(
             return
         }
         logger.w(TAG, "peer error from ${c.peerName}: $code $message")
-        if (code != ErrorCodes.DUPLICATE_CONNECTION) _messages.tryEmit("«${c.peerName ?: "устройство"}»: ${ErrorCodes.describe(code)}")
+        var notify = code != ErrorCodes.DUPLICATE_CONNECTION
+        if (code == ErrorCodes.NOT_PAIRED || code == ErrorCodes.AUTH_FAILED) {
+            // The peer rejects our key; redialling can't fix that. Block
+            // auto-connect and toast only the first time.
+            val pid = c.peerId ?: c.expectedPeerId
+            if (pid != null && !authBlocked.add(pid)) notify = false
+        }
+        if (notify) _messages.tryEmit("«${c.peerName ?: "устройство"}»: ${ErrorCodes.describe(code)}")
         if (code in FATAL_CODES) closeConn(c)
     }
 
     private suspend fun onState(c: PeerConnection, o: JsonObject) {
         val pid = c.peerId ?: return
         val trackObj = o.get("track")?.takeIf { it.isJsonObject }?.asJsonObject
-        val track = trackObj?.let {
+        val rawTrack = trackObj?.let {
             TrackDto(
                 id = it.str("id") ?: "",
                 title = it.str("title"),
@@ -642,15 +722,21 @@ class LanSyncManager @Inject constructor(
                 coverUrl = it.str("coverUrl")
             )
         }
+        // Anything but a VK "<owner>_<audio>" id (local:, garbage) is display
+        // only: blank it so no later path feeds it to playTrack, Room or a
+        // cover cache key, and treat it exactly like a local track.
+        val playable = rawTrack != null && SyncProtocol.isRemotePlayableId(rawTrack.id)
+        val track = if (rawTrack == null || playable) rawTrack else rawTrack.copy(id = "")
         nowPlaying[pid] = RemoteNowPlaying(
             track = track,
-            localTrack = o.bool("localTrack") ?: false,
+            localTrack = (o.bool("localTrack") ?: false) || (rawTrack != null && !playable),
             playing = o.bool("playing") ?: false,
             positionMs = o.long("positionMs") ?: 0L,
             atMs = o.long("atMs") ?: (SyncClock.now() + c.clock.offsetMs),
             receivedAtMs = SyncClock.now(),
             queueIndex = o.int("queueIndex") ?: -1,
-            queueLength = o.int("queueLength") ?: 0
+            queueLength = o.int("queueLength") ?: 0,
+            outLatencyMs = (o.long("outLatencyMs") ?: 0L).coerceIn(0L, SyncProtocol.MAX_OUT_LATENCY_MS.toLong())
         )
         publish()
         if (_followingPeerId.value == pid) runFollow()
@@ -818,6 +904,10 @@ class LanSyncManager @Inject constructor(
             closeConn(c); return
         }
         val key = withContext(Dispatchers.Default) { SyncCrypto.deriveKey(pin, pid, myId, nR, nS) }
+        // PBKDF2 takes ~100 ms+ off [serial]: the user may have cancelled, the
+        // PIN expired or the link dropped meanwhile. Don't store a key (or
+        // count an attempt) for a pairing that no longer exists.
+        if (pairingConn !== c || c.isClosed) return
         if (!SyncCrypto.constantTimeEquals(SyncCrypto.confirmProof(key, pid), proof.lowercase())) {
             c.pairAttempts++
             if (c.pairAttempts >= SyncProtocol.MAX_PIN_ATTEMPTS) {
@@ -831,6 +921,7 @@ class LanSyncManager @Inject constructor(
             return
         }
         store.save(PairedDevice(pid, c.peerName ?: "Устройство", c.peerPlatform, key.toHex()))
+        authBlocked.remove(pid)
         c.sendPlain(PairOkMsg(proof = SyncCrypto.okProof(key, myId)))
         c.pairPin = null
         pairingConn = null
@@ -850,6 +941,7 @@ class LanSyncManager @Inject constructor(
             closeConn(c); return
         }
         store.save(PairedDevice(pid, c.peerName ?: "Устройство", c.peerPlatform, key.toHex()))
+        authBlocked.remove(pid)
         pairingConn = null
         c.isPairRequester = false
         c.pairPendingKey = null
@@ -860,22 +952,45 @@ class LanSyncManager @Inject constructor(
 
     // ── Follow mode ─────────────────────────────────────────────────────────
 
-    private suspend fun runFollow() {
-        val leaderId = _followingPeerId.value ?: return
-        val fs = followSync ?: return
-        val np = nowPlaying[leaderId] ?: return
-        val c = readyConnFor(leaderId) ?: return
-        val b = bridge ?: return
-        val snap = snapshotOnMain() ?: return
+    private suspend fun runFollow(): Unit = followMutex.withLock {
+        val leaderId = _followingPeerId.value ?: return@withLock
+        val fs = followSync ?: return@withLock
+        val c = readyConnFor(leaderId) ?: return@withLock
+        val b = bridge ?: return@withLock
+        val snap = snapshotOnMain() ?: return@withLock
+        // The snapshot suspended: the session may have ended or restarted, and
+        // a fresher leader state may have landed — read it only now.
+        if (followSync !== fs || _followingPeerId.value != leaderId) return@withLock
+        val np = nowPlaying[leaderId] ?: return@withLock
         val now = SyncClock.now()
         val localPos = snap.positionMs + if (snap.playing) (now - snap.sampledAtMs) else 0L
         val decision = fs.decide(
-            FollowSync.Leader(np.track, np.localTrack, np.playing, np.positionMs, np.atMs),
-            FollowSync.Local(snap.track?.id, snap.playing, snap.loading, localPos),
+            FollowSync.Leader(np.track, np.localTrack, np.playing, np.positionMs, np.atMs, np.outLatencyMs),
+            FollowSync.Local(
+                trackId = snap.track?.id,
+                playing = snap.playing,
+                loading = snap.loading,
+                positionMs = localPos,
+                playWhenReady = snap.playWhenReady,
+                durationMs = snap.track?.duration ?: 0L,
+                outLatencyMs = outLatencyMs().toLong()
+            ),
             now,
             c.clock.offsetMs
         )
-        if (decision.isNoop) return
+        if (decision.isNoop) return@withLock
+        decision.stop?.let { reason ->
+            stopFollowInternal(notifyLeader = true)
+            _messages.tryEmit(
+                when (reason) {
+                    // Unplugged headphones / focus loss / notification pause:
+                    // re-playing would fight the user, so leave the session.
+                    FollowSync.Stop.LOCAL_PAUSE -> "Слушать вместе остановлено"
+                    FollowSync.Stop.SWITCH_FAILED -> "Не удалось загрузить трек — слушать вместе остановлено"
+                }
+            )
+            return@withLock
+        }
         if (decision.localTrackBlocked) {
             val key = np.track?.title ?: ""
             if (lastBlockedNotice != key) {
@@ -892,24 +1007,48 @@ class LanSyncManager @Inject constructor(
                     artist = sw.artist ?: "Unknown Artist", duration = sw.durationMs ?: 0L, coverUrl = sw.coverUrl ?: "", streamUrl = "")))
             }
         }
-        withContext(Dispatchers.Main) {
-            if (sw != null) {
-                b.playQueue(listOf(sw.toTrackObject()), 0, decision.seekTo ?: 0L, decision.setPlaying ?: true)
-            } else {
-                decision.seekTo?.let { b.seekTo(it) }
-                when (decision.setPlaying) {
-                    true -> b.play()
-                    false -> b.pause()
-                    null -> Unit
+        try {
+            withContext(Dispatchers.Main) {
+                if (sw != null) {
+                    b.playQueue(listOf(sw.toTrackObject()), 0, decision.seekTo ?: 0L, decision.setPlaying ?: true)
+                } else {
+                    decision.seekTo?.let { b.seekTo(it) }
+                    when (decision.setPlaying) {
+                        true -> b.play()
+                        false -> b.pause()
+                        null -> Unit
+                    }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Called from the leader's reader loop: a player hiccup must not
+            // tear down the connection. A failed switch is retried with backoff.
+            logger.w(TAG, "follow: applying decision failed", e)
         }
+    }
+
+    /** Shared by "Следовать" and an accepted `lead`. Caller checked [bridge] and the link. */
+    private suspend fun startFollowInternal(c: PeerConnection) {
+        val pid = c.peerId ?: return
+        _followingPeerId.value?.takeIf { it != pid }?.let { stopFollowInternal(notifyLeader = true) }
+        if (_followingPeerId.value == pid) return
+        followSync = FollowSync()
+        lastBlockedNotice = null
+        _followingPeerId.value = pid
+        c.sendSigned(FollowMsg(on = true))
+        nextPingAt[c] = 0L
+        publish()
+        evaluateRunState()
+        runFollow()
     }
 
     private fun stopFollowInternal(notifyLeader: Boolean) {
         val prev = _followingPeerId.value ?: return
         _followingPeerId.value = null
         followSync = null
+        lastBlockedNotice = null
         if (notifyLeader) readyConnFor(prev)?.sendSigned(FollowMsg(on = false))
         publish()
         evaluateRunState()
@@ -982,6 +1121,8 @@ class LanSyncManager @Inject constructor(
             }
             _pairing.value = PairingUi.Working("Проверка PIN…")
             val key = withContext(Dispatchers.Default) { SyncCrypto.deriveKey(digits, myId, pid, nR, nS) }
+            // Same as onPairConfirm: pairing may have been cancelled during PBKDF2.
+            if (pairingConn !== c || c.isClosed) return@launch
             c.pairPendingKey = key
             c.sendPlain(PairConfirmMsg(proof = SyncCrypto.confirmProof(key, myId)))
         }
@@ -1007,6 +1148,7 @@ class LanSyncManager @Inject constructor(
         scope.launch(serial) {
             if (_followingPeerId.value == deviceId) stopFollowInternal(notifyLeader = true)
             store.remove(deviceId)
+            authBlocked.remove(deviceId)
             conns.filter { it.peerId == deviceId }.forEach {
                 if (it.phase == PeerConnection.Phase.READY) it.sendSigned(ByeMsg())
                 closeConn(it)
@@ -1061,22 +1203,114 @@ class LanSyncManager @Inject constructor(
                 return@launch
             }
             if (bridge == null) { _messages.tryEmit("Плеер ещё не готов"); return@launch }
-            _followingPeerId.value?.takeIf { it != deviceId }?.let { stopFollowInternal(notifyLeader = true) }
-            followSync = FollowSync()
-            _followingPeerId.value = deviceId
-            c.sendSigned(FollowMsg(on = true))
-            nextPingAt[c] = 0L
-            publish()
-            evaluateRunState()
-            runFollow()
+            startFollowInternal(c)
         }
     }
+
+    /**
+     * "Вести": ask the peer to follow US (docs 6.10). Any number of peers may
+     * follow one leader; `on = false` ends that peer's follow.
+     */
+    fun setLead(deviceId: String, on: Boolean) {
+        scope.launch(serial) {
+            val c = readyConnFor(deviceId) ?: run { _messages.tryEmit("Нет связи с устройством"); return@launch }
+            if (on) {
+                // Reversing the direction: end our own follow of it first, on
+                // the same ordered link, so the peer never sees a mutual follow.
+                if (_followingPeerId.value == deviceId) stopFollowInternal(notifyLeader = true)
+                if (c.peerFollowsMe) {
+                    _messages.tryEmit("«${c.peerName}» уже слушает вместе с вами")
+                    return@launch
+                }
+            } else if (!c.peerFollowsMe) {
+                return@launch
+            }
+            c.sendSigned(LeadMsg(id = c.nextCommandId(), on = on))
+        }
+    }
+
+    /** Incoming `lead` (docs 6.10): auto-accepted from a paired, authenticated peer. */
+    private suspend fun onLead(c: PeerConnection, o: JsonObject) {
+        val pid = c.peerId ?: return
+        val ref = o.str("id")
+        fun reply(ok: Boolean, code: String? = null) {
+            ref?.let { c.sendSigned(ResultMsg(ref = it, ok = ok, code = code, message = code?.let { k -> ErrorCodes.describe(k) })) }
+        }
+        if (o.bool("on") != true) {
+            if (_followingPeerId.value == pid) {
+                stopFollowInternal(notifyLeader = true)
+                _messages.tryEmit("«${c.peerName}» завершил совместное прослушивание")
+            }
+            reply(true)
+            return
+        }
+        if (_followingPeerId.value == pid) { reply(true); return }
+        if (bridge == null) { reply(false, ErrorCodes.NOT_READY); return }
+        if (c.peerFollowsMe && myId > pid) {
+            // It still follows us. Accepting would be a mutual follow that the
+            // 6.9 tie-break resolves by US (the larger id) stopping at once —
+            // so refuse up front and keep the existing direction.
+            reply(false, ErrorCodes.MUTUAL_FOLLOW)
+            return
+        }
+        // If it still follows us and we are the smaller id, accept: our
+        // `follow on` makes the peer (larger id) drop its side per 6.9.
+        startFollowInternal(c)
+        if (_followingPeerId.value == pid) {
+            _messages.tryEmit("«${c.peerName}» ведёт воспроизведение")
+            reply(true)
+        } else {
+            reply(false, ErrorCodes.NOT_READY)
+        }
+    }
+
+    // ── Output latency (docs 6.5 `outLatencyMs`) ────────────────────────────
+
+    val latencyTrimMs: StateFlow<Int> get() = store.latencyTrimMs
+
+    /** "Задержка звука": user trim on top of [autoLatencyMs]; pushed to peers at once. */
+    fun setLatencyTrim(ms: Int) {
+        store.setLatencyTrim(ms)
+        // Followers realign now instead of at the next 2 s heartbeat; when we
+        // follow, onLocalStateChanged also re-runs our own alignment.
+        onLocalStateChanged("change")
+    }
+
+    @Volatile private var btCheckedAtMs = Long.MIN_VALUE / 2
+    @Volatile private var btOutput = false
+
+    /**
+     * Automatic part of our output latency. Deliberately minimal: a fixed
+     * allowance while a Bluetooth output is connected (A2DP/LE buffering is
+     * the only large, common contributor); everything else is left to the
+     * user trim. Cached briefly because heartbeats ask every 2 s.
+     */
+    fun autoLatencyMs(): Int {
+        val now = SyncClock.now()
+        if (now - btCheckedAtMs > 5_000L) {
+            btOutput = bluetoothOutputConnected()
+            btCheckedAtMs = now
+        }
+        return if (btOutput) BT_OUTPUT_ALLOWANCE_MS else 0
+    }
+
+    fun outLatencyMs(): Int =
+        (autoLatencyMs() + store.latencyTrimMs.value).coerceIn(0, SyncProtocol.MAX_OUT_LATENCY_MS)
+
+    private fun bluetoothOutputConnected(): Boolean = runCatching {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { d ->
+            d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                (Build.VERSION.SDK_INT >= 31 &&
+                    (d.type == AudioDeviceInfo.TYPE_BLE_HEADSET || d.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+        }
+    }.getOrDefault(false)
 
     // ── Discovery callback / UI model ───────────────────────────────────────
 
     private fun onBeacon(dev: DiscoveredDevice) {
         val prev = discovered.put(dev.deviceId, dev)
-        if (store.isPaired(dev.deviceId)) store.rename(dev.deviceId, dev.name)
+        // No store.rename: beacons are unauthenticated (onReady renames).
         if (prev == null || prev.host != dev.host || prev.name != dev.name) publish()
     }
 
@@ -1119,6 +1353,12 @@ class LanSyncManager @Inject constructor(
 
     private companion object {
         const val TAG = "LanSync"
+        /** Pre-auth links per remote address (docs 3.3); authenticated links are unlimited. */
+        const val MAX_PREAUTH_PER_HOST = 4
+        /** Resource ceiling for pre-auth links from all addresses together. */
+        const val MAX_PREAUTH_TOTAL = 64
+        /** Typical A2DP / LE Audio buffering; the user trim covers the rest. */
+        const val BT_OUTPUT_ALLOWANCE_MS = 200
         val FATAL_CODES = setOf(
             ErrorCodes.BAD_JSON, ErrorCodes.FRAME_TOO_LARGE, ErrorCodes.UNSUPPORTED_VERSION, ErrorCodes.NOT_PAIRED,
             ErrorCodes.AUTH_FAILED, ErrorCodes.BAD_FRAME, ErrorCodes.BAD_MAC, ErrorCodes.REPLAY,

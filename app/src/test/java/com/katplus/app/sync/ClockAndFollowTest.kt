@@ -106,6 +106,91 @@ class FollowSyncTest {
         val fs = FollowSync()
         assertEquals(200_000L, fs.expectedPosition(leader(true, 199_000, 0), 10_000, 0))
     }
+
+    @Test fun failedSwitch_backsOffThenGivesUp() {
+        val fs = FollowSync()
+        val l = leader(true, 0, 0)
+        fun local(loading: Boolean) = FollowSync.Local("other", false, loading, 0, playWhenReady = false)
+        assertEquals(track, fs.decide(l, local(false), 0, 0).switchTrack)      // attempt 1
+        assertTrue(fs.decide(l, local(true), 500, 0).isNoop)                   // resolving the URL
+        assertTrue(fs.decide(l, local(false), 2_000, 0).isNoop)                // failed: no hot retry
+        assertTrue(fs.decide(l, local(false), 9_999, 0).isNoop)
+        assertEquals(track, fs.decide(l, local(false), 10_000, 0).switchTrack) // attempt 2 after 10 s
+        assertTrue(fs.decide(l, local(false), 12_000, 0).isNoop)
+        assertTrue(fs.decide(l, local(false), 29_999, 0).isNoop)               // backoff doubled to 20 s
+        assertEquals(track, fs.decide(l, local(false), 30_000, 0).switchTrack) // attempt 3
+        assertEquals(FollowSync.Stop.SWITCH_FAILED, fs.decide(l, local(false), 31_000, 0).stop)
+    }
+
+    @Test fun successfulSwitch_resetsFailureCount() {
+        val fs = FollowSync()
+        val l2 = leader(true, 0, 0)
+        val l3 = leader(true, 0, 0, TrackDto("-1_3", "U", "A", 100_000))
+        fun other() = FollowSync.Local("other", false, false, 0, playWhenReady = false)
+        fs.decide(l2, other(), 0, 0)      // attempt
+        fs.decide(l2, other(), 1_000, 0)  // failure 1
+        fs.decide(l2, other(), 10_000, 0) // attempt 2
+        fs.decide(l2, FollowSync.Local("-1_2", false, false, 0, playWhenReady = false), 11_000, 0) // landed
+        assertEquals("-1_3", fs.decide(l3, other(), 12_000, 0).switchTrack?.id) // new id: no backoff
+        fs.decide(l3, other(), 13_000, 0) // failure 1 (not 2)
+        assertEquals("-1_3", fs.decide(l3, other(), 22_000, 0).switchTrack?.id)
+        assertNull(fs.decide(l3, other(), 23_000, 0).stop) // failure 2 of 3
+    }
+
+    @Test fun playPause_isEdgeTriggeredOnTheLeader() {
+        val fs = FollowSync()
+        // On the track, intent "play" but no audio yet (buffering): nothing to re-issue.
+        val stalled = FollowSync.Local("-1_2", false, false, 0, playWhenReady = true, durationMs = 200_000)
+        assertNull(fs.decide(leader(true, 0, 0), stalled, 0, 0).setPlaying)
+        assertNull(fs.decide(leader(true, 0, 0), stalled, 2_000, 0).setPlaying)
+        // Leader pauses -> exactly one pause; its next heartbeats change nothing.
+        assertEquals(false, fs.decide(leader(false, 1_000, 1_000), stalled, 3_000, 0).setPlaying)
+        val idle = FollowSync.Local("-1_2", false, false, 1_000, playWhenReady = false, durationMs = 200_000)
+        assertNull(fs.decide(leader(false, 1_000, 1_000), idle, 5_000, 0).setPlaying)
+        // Leader resumes -> one play.
+        assertEquals(true, fs.decide(leader(true, 1_000, 7_000), idle, 7_000, 0).setPlaying)
+    }
+
+    @Test fun localPauseNotFromUs_stopsFollowing() {
+        val fs = FollowSync()
+        val playing = FollowSync.Local("-1_2", true, false, 10_000, durationMs = 200_000)
+        assertTrue(fs.decide(leader(true, 10_000, 0), playing, 0, 0).isNoop)
+        // Headphones unplugged mid-track: intent drops to pause while the leader plays on.
+        val unplugged = FollowSync.Local("-1_2", false, false, 11_000, playWhenReady = false, durationMs = 200_000)
+        assertEquals(FollowSync.Stop.LOCAL_PAUSE, fs.decide(leader(true, 10_000, 0), unplugged, 1_000, 0).stop)
+    }
+
+    @Test fun ownEndOfTrackPause_isNotAUserPause() {
+        val fs = FollowSync()
+        val l = leader(true, 199_000, 0) // track is 200 s long
+        assertTrue(fs.decide(l, FollowSync.Local("-1_2", true, false, 199_000, durationMs = 200_000), 0, 0).isNoop)
+        // Our single-item follow queue ended first: the VM rewound to 0 and paused.
+        val ended = FollowSync.Local("-1_2", false, false, 0, playWhenReady = false, durationMs = 200_000)
+        val d = fs.decide(l, ended, 1_500, 0)
+        assertNull(d.stop)
+        assertTrue(d.isNoop) // waits for the leader's next track instead of replaying this one
+        // Leader restarts the same track (repeat one): play again.
+        assertEquals(true, fs.decide(leader(true, 0, 2_000), ended, 2_000, 0).setPlaying)
+    }
+
+    @Test fun invalidLeaderId_isTreatedLikeLocalTrack() {
+        val fs = FollowSync()
+        val d = fs.decide(leader(true, 0, 0, TrackDto("../x", "T")), FollowSync.Local("-1_2", true, false, 0), 0, 0)
+        assertTrue(d.localTrackBlocked)
+        assertNull(d.switchTrack)
+        assertEquals(false, d.setPlaying)
+    }
+
+    @Test fun outputLatency_slowerOutputRunsAhead() {
+        val fs = FollowSync(initialSeekLeadMs = 100)
+        // Leader outputs after 30 ms, we after 230 ms: our player must run 200 ms ahead.
+        val d = fs.decide(
+            FollowSync.Leader(track, false, true, 30_000, 10_000, outLatencyMs = 30),
+            FollowSync.Local("other", true, false, 0, outLatencyMs = 230),
+            10_000, 0
+        )
+        assertEquals(30_000L + 200 + 100, d.seekTo)
+    }
 }
 
 class SyncCodecTest {
@@ -150,6 +235,36 @@ class SyncCodecTest {
         assertEquals(listOf("1_1", "1_2", "1_3"), tracks.map { it.id })
         assertEquals(1, idx)
         assertNull(QueueWindow.build(q, 1))
+    }
+
+    @Test fun deepNesting_isRejectedWithoutStackOverflow() {
+        // ~60k '[' used to overflow Gson's recursive parser and kill the process.
+        assertNull(SyncProtocol.parseObject("[".repeat(60_000)))
+        assertNull(SyncProtocol.parseObject("{\"a\":".repeat(65) + "1" + "}".repeat(65)))
+        assertNotNull(SyncProtocol.parseObject("{\"a\":".repeat(64) + "1" + "}".repeat(64)))
+    }
+
+    @Test fun depthScan_ignoresBracketsInsideStrings() {
+        val deep = "[".repeat(200)
+        assertNotNull(SyncProtocol.parseObject("{\"p\":\"$deep\"}"))
+        // An escaped quote does not end the string.
+        assertNotNull(SyncProtocol.parseObject("{\"p\":\"\\\"$deep\"}"))
+        // An escaped backslash does not escape the closing quote.
+        val s = "{\"a\":\"\\\\\",\"b\":[[1]]}"
+        assertTrue(SyncProtocol.jsonDepthExceeds(s, 2))
+        assertFalse(SyncProtocol.jsonDepthExceeds(s, 3))
+    }
+
+    @Test fun leadAndLatencyFields_onTheWire() {
+        val lead = SyncProtocol.parseObject(SyncProtocol.toJson(LeadMsg(id = "a1", on = true)))!!
+        assertEquals("lead", lead.get("t").asString)
+        assertEquals("a1", lead.get("id").asString)
+        assertTrue(lead.get("on").asBoolean)
+        val state = SyncProtocol.parseObject(SyncProtocol.toJson(StateMsg(
+            reason = "change", track = null, playing = false, positionMs = 0, atMs = 0,
+            queueIndex = -1, queueLength = 0, repeat = 0, shuffle = false, outLatencyMs = 180
+        )))!!
+        assertEquals(180, state.get("outLatencyMs").asInt)
     }
 
     @Test fun sanitize_movesIndexPastUnplayableStart() {

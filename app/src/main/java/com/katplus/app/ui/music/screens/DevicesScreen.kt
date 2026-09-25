@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.katplus.app.sync.CmdMsg
 import com.katplus.app.sync.LinkState
+import com.katplus.app.sync.PairedDeviceStore
 import com.katplus.app.sync.PairingUi
 import com.katplus.app.sync.SyncClock
 import com.katplus.app.sync.SyncPeer
@@ -47,10 +49,13 @@ import com.katplus.app.ui.theme.Surface
 import com.katplus.app.ui.theme.Void
 import com.katplus.app.ui.theme.White
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /**
  * LAN sync hub: devices on the same Wi-Fi, PIN pairing, and per-device
  * now-playing with remote control, handoff and "Слушать вместе".
+ * The pairing dialogs live in MainScreen, not here: the PC can start pairing
+ * while the phone shows any screen.
  */
 @Composable
 fun DevicesScreen(
@@ -59,7 +64,6 @@ fun DevicesScreen(
 ) {
     val sync = viewModel.lanSync
     val peers by sync.peers.collectAsStateWithLifecycle()
-    val pairing by sync.pairing.collectAsStateWithLifecycle()
     var showManual by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf<SyncPeer?>(null) }
 
@@ -105,7 +109,23 @@ fun DevicesScreen(
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 16.dp)
         )
-        Spacer(Modifier.height(8.dp))
+        val followers = peers.count { it.followsMe }
+        if (followers > 0) {
+            Text(
+                text = "Ведёте: $followers",
+                color = Pink,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+            )
+        }
+        OutputLatencyRow(
+            trimMs = sync.latencyTrimMs.collectAsStateWithLifecycle().value,
+            // Cached in the manager; re-read every few seconds so a Bluetooth
+            // headset connecting shows up without reopening the screen.
+            autoMs = remember(now / 5_000) { sync.autoLatencyMs() },
+            onTrim = { sync.setLatencyTrim(it) }
+        )
         HorizontalDivider(color = Border)
 
         if (peers.isEmpty()) {
@@ -136,7 +156,12 @@ fun DevicesScreen(
                         onCmd = { action, pos -> sync.sendCommand(peer.deviceId, action, pos) },
                         onContinueHere = { sync.continueHere(peer.deviceId) },
                         onSendThere = { sync.sendThere(peer.deviceId) },
-                        onFollow = { on -> sync.setFollow(peer.deviceId, on) }
+                        onFollow = { sync.setFollow(peer.deviceId, true) },
+                        onLead = { sync.setLead(peer.deviceId, true) },
+                        onStopSync = {
+                            if (peer.iFollow) sync.setFollow(peer.deviceId, false)
+                            if (peer.followsMe) sync.setLead(peer.deviceId, false)
+                        }
                     )
                 }
             }
@@ -165,13 +190,55 @@ fun DevicesScreen(
             dismissButton = { TextButton(onClick = { confirmUnpair = null }) { Text("Отмена", color = Gray) } }
         )
     }
+}
 
-    PairingDialogs(
-        state = pairing,
-        onSubmitPin = { sync.submitPin(it) },
-        onCancel = { sync.cancelPairing() },
-        onDismissResult = { sync.dismissPairingResult() }
-    )
+/**
+ * "Задержка звука": user trim added to the automatic output-latency estimate
+ * and sent to peers as `outLatencyMs`, so "Слушать вместе" lines up the
+ * SOUND, not just player positions. Committed on release, not per drag step,
+ * so peers get one state push instead of dozens.
+ */
+@Composable
+private fun OutputLatencyRow(trimMs: Int, autoMs: Int, onTrim: (Int) -> Unit) {
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val shown = drag?.roundToInt() ?: trimMs
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Задержка звука", color = White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(
+                text = buildString {
+                    append(if (shown > 0) "+$shown мс" else "$shown мс")
+                    if (autoMs > 0) append(" · Bluetooth +$autoMs")
+                },
+                color = Gray,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        Slider(
+            value = drag ?: trimMs.toFloat(),
+            onValueChange = { drag = it },
+            onValueChangeFinished = {
+                drag?.let { onTrim(it.roundToInt()) }
+                drag = null
+            },
+            valueRange = PairedDeviceStore.LATENCY_TRIM_MIN_MS.toFloat()..PairedDeviceStore.LATENCY_TRIM_MAX_MS.toFloat(),
+            // 10 ms steps; ticks hidden, 80 of them would just be noise.
+            steps = (PairedDeviceStore.LATENCY_TRIM_MAX_MS - PairedDeviceStore.LATENCY_TRIM_MIN_MS) / 10 - 1,
+            colors = SliderDefaults.colors(
+                thumbColor = Blush,
+                activeTrackColor = Pink,
+                inactiveTrackColor = Border,
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent
+            )
+        )
+        Text(
+            "Если звук на этом устройстве отстаёт — увеличьте",
+            color = Gray,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(8.dp))
+    }
 }
 
 @Composable
@@ -183,15 +250,18 @@ private fun PeerCard(
     onCmd: (String, Long?) -> Unit,
     onContinueHere: () -> Unit,
     onSendThere: () -> Unit,
-    onFollow: (Boolean) -> Unit
+    onFollow: () -> Unit,
+    onLead: () -> Unit,
+    onStopSync: () -> Unit
 ) {
     val ready = peer.link == LinkState.READY
+    val syncing = peer.iFollow || peer.followsMe
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Surface)
-            .border(1.dp, if (peer.iFollow) Pink else Border, RoundedCornerShape(12.dp))
+            .border(1.dp, if (syncing) Pink else Border, RoundedCornerShape(12.dp))
             .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -217,11 +287,6 @@ private fun PeerCard(
             }
         }
 
-        if (peer.followsMe) {
-            Spacer(Modifier.height(6.dp))
-            Text("Слушает вместе с вами", color = Pink, style = MaterialTheme.typography.bodySmall)
-        }
-
         if (ready) {
             Spacer(Modifier.height(10.dp))
             NowPlayingBlock(peer, now, onCmd)
@@ -243,20 +308,35 @@ private fun PeerCard(
                     )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            // "Слушать вместе": the user picks the direction. Следовать = we
+            // mirror that device; Вести = that device mirrors us (any number
+            // of devices may follow one leader).
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Слушать вместе", color = White, style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        if (peer.iFollow) "Трек и позиция повторяют «${peer.name}»" else "Синхронно с этим устройством",
-                        color = Gray,
+                        when {
+                            peer.iFollow -> "Вы следуете"
+                            peer.followsMe -> "Вы ведёте"
+                            else -> "Кто ведёт?"
+                        },
+                        color = if (syncing) Pink else Gray,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                Switch(
-                    checked = peer.iFollow,
-                    onCheckedChange = onFollow,
-                    colors = SwitchDefaults.colors(checkedThumbColor = White, checkedTrackColor = Pink)
-                )
+                if (syncing) {
+                    TextButton(onClick = onStopSync) { Text("Стоп", color = Pink, fontSize = 13.sp) }
+                } else {
+                    OutlinedButton(
+                        onClick = onFollow,
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) { Text("Следовать", color = Blush, fontSize = 13.sp, maxLines = 1) }
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedButton(
+                        onClick = onLead,
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) { Text("Вести", color = Blush, fontSize = 13.sp, maxLines = 1) }
+                }
             }
         }
     }
@@ -374,8 +454,9 @@ private fun ManualConnectDialog(onConnect: (String) -> Unit, onDismiss: () -> Un
     )
 }
 
+/** Hosted by MainScreen so a pairing started from the other device shows on any screen. */
 @Composable
-private fun PairingDialogs(
+fun PairingDialogs(
     state: PairingUi,
     onSubmitPin: (String) -> Unit,
     onCancel: () -> Unit,

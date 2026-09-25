@@ -13,7 +13,13 @@ data class LocalPlayback(
     val queue: List<TrackObject>,
     val queueIndex: Int,
     val repeat: Int,
-    val shuffle: Boolean
+    val shuffle: Boolean,
+    /**
+     * Player.playWhenReady — the play/pause intent. Unlike [playing] it stays
+     * true while buffering or at STATE_ENDED, so follow mode can tell a real
+     * pause (headphones unplugged, focus loss, notification) from a stall.
+     */
+    val playWhenReady: Boolean = playing
 )
 
 /**

@@ -49,6 +49,7 @@ import com.katplus.app.ui.music.screens.DiscoveryListScreen
 import com.katplus.app.ui.music.screens.DownloadsScreen
 import com.katplus.app.ui.music.screens.LibraryScreen
 import com.katplus.app.ui.music.screens.LikedScreen
+import com.katplus.app.ui.music.screens.PairingDialogs
 import com.katplus.app.ui.music.screens.FriendsScreen
 import com.katplus.app.ui.music.screens.PlaylistScreen
 import com.katplus.app.ui.music.screens.SearchScreen
@@ -258,6 +259,18 @@ fun MainScreen(userSession: UserSession) {
                 onDismiss = { artistChoices = emptyList() }
             )
         }
+
+        // LAN sync pairing lives here, not in DevicesScreen: the PC can start
+        // pairing while the phone shows any screen, and a PIN nobody sees
+        // expires after 120 s while blocking other pairings as "busy".
+        val lanSync = viewModel.lanSync
+        val pairing by lanSync.pairing.collectAsStateWithLifecycle()
+        PairingDialogs(
+            state = pairing,
+            onSubmitPin = { lanSync.submitPin(it) },
+            onCancel = { lanSync.cancelPairing() },
+            onDismissResult = { lanSync.dismissPairingResult() }
+        )
 
         if (lockState is LockState.Locked) {
             LockOverlay(

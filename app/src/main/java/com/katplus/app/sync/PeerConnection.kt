@@ -89,13 +89,21 @@ class PeerConnection(
 
     fun startWriter(scope: CoroutineScope) {
         writerJob = scope.launch(Dispatchers.IO) {
-            val out = socket.getOutputStream().buffered()
             try {
-                for (line in outbox) {
-                    out.write(line.toByteArray(Charsets.UTF_8))
-                    out.write('\n'.code)
-                    // Flush when the queue drains so a burst goes out in one segment.
-                    if (outbox.isEmpty) out.flush()
+                val out = socket.getOutputStream().buffered()
+                try {
+                    for (line in outbox) {
+                        out.write(line.toByteArray(Charsets.UTF_8))
+                        out.write('\n'.code)
+                        // Flush when the queue drains so a burst goes out in one segment.
+                        if (outbox.isEmpty) out.flush()
+                    }
+                } finally {
+                    // close() closes the outbox right after enqueueing the final
+                    // error/bye line; the loop then ends with that line still in
+                    // the BufferedOutputStream, and close() drops the socket 200 ms
+                    // later. Push it out now or the peer never learns why.
+                    runCatching { out.flush() }
                 }
             } catch (_: Exception) {
                 close()

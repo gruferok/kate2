@@ -3169,7 +3169,8 @@ class MusicViewModel @Inject constructor(
                 queue = _playQueue.value,
                 queueIndex = _queueIndex.value,
                 repeat = _repeatMode.value,
-                shuffle = _shuffleEnabled.value
+                shuffle = _shuffleEnabled.value,
+                playWhenReady = mc?.playWhenReady == true
             )
         }
         override fun play() { mediaController?.play() }

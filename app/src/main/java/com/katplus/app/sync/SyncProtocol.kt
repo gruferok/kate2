@@ -28,6 +28,10 @@ object SyncProtocol {
     const val MAX_QUEUE_TRACKS = 150
     const val QUEUE_BEFORE = 50
     const val PLATFORM = "android"
+    /** Max `[`/`{` nesting of any received line (docs section 0). Our own messages use 3. */
+    const val MAX_JSON_DEPTH = 64
+    /** Upper bound accepted for a peer's `outLatencyMs`; anything above is bogus. */
+    const val MAX_OUT_LATENCY_MS = 5_000
 
     private val VK_ID = Regex("^-?\\d+_\\d+$")
     fun isRemotePlayableId(id: String?): Boolean = id != null && VK_ID.matches(id)
@@ -35,14 +39,49 @@ object SyncProtocol {
 
     val gson: Gson = Gson()
 
+    /**
+     * True when [s] nests arrays/objects deeper than [max]. Brackets inside
+     * string literals don't count. A linear scan with no allocation, so it is
+     * safe to run on untrusted pre-auth input before the real parser.
+     */
+    fun jsonDepthExceeds(s: String, max: Int = MAX_JSON_DEPTH): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (ch in s) {
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '[', '{' -> if (++depth > max) return true
+                ']', '}' -> if (depth > 0) depth--
+            }
+        }
+        return false
+    }
+
     // Instance parse(): the Gson pulled in by converter-gson 2.9.0 predates the
     // static JsonParser.parseString.
+    //
+    // That Gson parses recursively, so a pre-auth line of ~60k '[' overflows
+    // the stack. StackOverflowError is an Error, not an Exception, and would
+    // kill the whole process — hence the depth pre-check AND catching
+    // Throwable here (any failure is just bad_json to the caller).
     @Suppress("DEPRECATION")
-    fun parseObject(line: String): JsonObject? = try {
-        val el = JsonParser().parse(line)
-        if (el.isJsonObject) el.asJsonObject else null
-    } catch (_: Exception) {
-        null
+    fun parseObject(line: String): JsonObject? {
+        if (jsonDepthExceeds(line)) return null
+        return try {
+            val el = JsonParser().parse(line)
+            if (el.isJsonObject) el.asJsonObject else null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun toJson(any: Any): String = gson.toJson(any)
@@ -68,6 +107,8 @@ object ErrorCodes {
     const val NOT_READY = "not_ready"
     const val LOCAL_TRACK = "local_track"
     const val NOTHING_PLAYING = "nothing_playing"
+    /** `lead on` refused: the sender already follows us and the 6.9 tie-break keeps that direction. */
+    const val MUTUAL_FOLLOW = "mutual_follow"
 
     fun describe(code: String?): String = when (code) {
         NOT_PAIRED -> "Устройство забыло сопряжение — сопрягите заново"
@@ -81,7 +122,10 @@ object ErrorCodes {
         LOCAL_TRACK -> "Локальный трек недоступен на другом устройстве"
         NOTHING_PLAYING -> "На другом устройстве ничего не играет"
         UNSUPPORTED_VERSION -> "Несовместимая версия протокола"
-        else -> "Ошибка синхронизации: ${code ?: "неизвестно"}"
+        MUTUAL_FOLLOW -> "Устройство уже следует за вами"
+        // An older peer that predates e.g. `lead`.
+        UNKNOWN_TYPE -> "Устройство не поддерживает эту функцию — обновите приложение"
+        else ->"Ошибка синхронизации: ${code ?: "неизвестно"}"
     }
 }
 
@@ -169,6 +213,8 @@ data class PingMsg(val t: String = "ping", val t0: Long)
 data class PongMsg(val t: String = "pong", val t0: Long, val t1: Long, val t2: Long)
 data class SubscribeMsg(val t: String = "subscribe", val on: Boolean)
 data class FollowMsg(val t: String = "follow", val on: Boolean)
+/** Sent by the would-be LEADER: "start/stop following me" (docs 6.10). */
+data class LeadMsg(val t: String = "lead", val id: String? = null, val on: Boolean)
 data class HandoffPullMsg(val t: String = "handoff_pull", val id: String)
 data class ResultMsg(
     val t: String = "result",
@@ -205,7 +251,9 @@ data class StateMsg(
     val queueLength: Int,
     val repeat: Int,
     val shuffle: Boolean,
-    val localTrack: Boolean = false
+    val localTrack: Boolean = false,
+    /** Sender's audio output latency in ms, >= 0 (docs 6.5 / 6.9). */
+    val outLatencyMs: Int = 0
 )
 
 data class PlayQueueMsg(
