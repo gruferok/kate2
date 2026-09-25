@@ -103,6 +103,17 @@ class HeadlessQueueController @Inject constructor(
 
     private var playJob: Job? = null
 
+    /**
+     * Queue slot a headless skip is moving to but has not persisted yet.
+     * The snapshot's queueIndex is only written once playAt has loaded the
+     * item, after suspending on Room and getStreamUrl; a second Next tap in
+     * that window used to re-read the old index and pick the same target, so
+     * two quick taps skipped one track. Mirrors the VM, which updates its
+     * in-memory queueIndex before the load. Null means "the snapshot is
+     * current". Main-thread only, like every other access in this class.
+     */
+    private var cursor: Int? = null
+
     init {
         scope.launch {
             MediaCommandBus.commands.collect { cmd ->
@@ -122,6 +133,7 @@ class HeadlessQueueController @Inject constructor(
 
     fun detach() {
         playJob?.cancel()
+        cursor = null
         player = null
     }
 
@@ -145,7 +157,10 @@ class HeadlessQueueController @Inject constructor(
             val snap = playbackStateStore.load() ?: return@launch
             val size = snap.queueTrackIds.size
             if (size == 0) return@launch
-            val current = snap.queueIndex.coerceIn(0, size - 1)
+            // Range-checked: a cursor must never index past a queue the VM
+            // may have shortened meanwhile.
+            val loading = cursor?.takeIf { it in 0 until size }
+            val current = (loading ?: snap.queueIndex).coerceIn(0, size - 1)
             val next = HeadlessQueueLogic.nextIndex(
                 size, current, snap.repeatMode, snap.shuffleEnabled, manual
             )
@@ -153,11 +168,19 @@ class HeadlessQueueController @Inject constructor(
                 if (!manual) {
                     // End of queue, repeat off: park paused at 0 so the
                     // notification stays resumable (mirrors the VM's AUTO_END).
+                    cursor = null
                     p.seekTo(0)
                     p.pause()
+                } else if (loading != null) {
+                    // Next past the end is a no-op, but the cancel above just
+                    // killed the in-flight load of the last track (the one the
+                    // cursor names). Resume it, or a double tap at the end of
+                    // the queue would strand the user one track short.
+                    playAt(p, snap, loading)
                 }
                 return@launch
             }
+            cursor = next
             playAt(p, snap, next)
         }
     }
@@ -167,19 +190,27 @@ class HeadlessQueueController @Inject constructor(
         playJob = scope.launch {
             val p = player ?: return@launch
             // First press >3s into the track restarts it (VM parity).
+            // The cancel above dropped any in-flight load, so the player stays
+            // on the snapshot's item: the cursor no longer describes it.
             if (p.currentPosition > 3_000L) {
+                cursor = null
                 p.seekTo(0)
                 return@launch
             }
             val snap = playbackStateStore.load() ?: return@launch
             val size = snap.queueTrackIds.size
             if (size == 0) return@launch
-            val current = snap.queueIndex.coerceIn(0, size - 1)
+            val loading = cursor?.takeIf { it in 0 until size }
+            val current = (loading ?: snap.queueIndex).coerceIn(0, size - 1)
             val prev = HeadlessQueueLogic.previousIndex(size, current, snap.repeatMode)
             if (prev < 0) {
-                p.seekTo(0)
+                // "Restart current" where current is the slot being loaded:
+                // resume that cancelled load rather than restarting the old
+                // item, which would undo the previous tap.
+                if (loading != null) playAt(p, snap, loading) else p.seekTo(0)
                 return@launch
             }
+            cursor = prev
             playAt(p, snap, prev)
         }
     }
@@ -205,6 +236,8 @@ class HeadlessQueueController @Inject constructor(
         val entity = trackDao.getTrackById(trackId)
         if (entity == null) {
             logger.w(TAG, "playAt: $trackId not in DB, parking")
+            // Nothing was loaded; the player is still on the snapshot's item.
+            cursor = null
             return
         }
 
@@ -290,14 +323,24 @@ class HeadlessQueueController @Inject constructor(
         playbackStateStore.save(
             (playbackStateStore.load() ?: snap).copy(trackId = trackId, positionMs = 0L, queueIndex = index)
         )
+        // The snapshot now holds this index; same uninterrupted main-thread
+        // step as the save, so no command can observe the gap.
+        cursor = null
 
         // Per-track override → active profile → flat, same as the VM path.
-        runCatching { equalizerEngine.apply(eqRepository.resolveFor(trackId)) }
+        // resolveFor suspends (Room): re-check the takeover after it, or a VM
+        // that reopened meanwhile gets its own track's EQ overwritten by ours.
+        runCatching {
+            val eq = eqRepository.resolveFor(trackId)
+            if (!vmTookOver("eq")) equalizerEngine.apply(eq)
+        }
 
         logger.i(TAG, "playAt (headless): index=$index id=$trackId source=${if (onDiskFile != null) "disk" else "stream"}")
     }
 
     private fun park(p: Player) {
+        // The target never loaded; the player keeps the snapshot's item.
+        cursor = null
         // Every park call site runs after a suspension; never pause a player
         // the (re)opened VM is now driving.
         if (vmTookOver("park")) return
@@ -308,6 +351,9 @@ class HeadlessQueueController @Inject constructor(
     private fun vmTookOver(where: String): Boolean {
         if (!MediaCommandBus.vmHandlesCommands) return false
         logger.i(TAG, "$where: VM took over while headless work was in flight, standing down")
+        // The VM owns the queue now and persists its own index; a leftover
+        // cursor would override that snapshot when headless control resumes.
+        cursor = null
         return true
     }
 
