@@ -1,0 +1,18 @@
+# Normalise text to LF in the repo; Windows checkouts still get CRLF via
+# core.autocrlf. Cloud agents build on Linux, where a CRLF shebang in gradlew
+# fails with "/bin/sh^M: bad interpreter".
+* text=auto
+
+gradlew text eol=lf
+*.sh    text eol=lf
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+*.so    binary
+*.a     binary
+*.jar   binary
+*.png   binary
+*.jpg   binary
+*.webp  binary
+*.ttf   binary
+*.otf   binary

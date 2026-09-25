@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- WAKE_LOCK: required by ExoPlayer.setWakeMode so the CPU and Wi-Fi stay
+         awake while music is playing. Without this, the device may suspend the
+         radio mid-stream, the buffer underruns, playback pauses, and the
+         foreground service is eventually killed by the system. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Legacy storage (pre-API 30) for read/write to /sdcard/EMO. On API 30+
+         the user must grant MANAGE_EXTERNAL_STORAGE manually via Settings;
+         these maxSdk-scoped legacy perms cover the rest. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <!-- All-files access. tools:ignore=ScopedStorage because Play Store
+         discourages this, but this is a sideloaded build that needs a
+         user-visible /sdcard/EMO directory with organized symlinks. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
+    <application
+        android:name="com.katplus.app.App"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.KatPlus">
+
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_provider_paths" />
+        </provider>
+
+        <!-- exported=false: MediaSessionService is bound by our own controllers
+             (in-process) and by the Media3 framework via the intent-filter
+             action below. Android Auto / Wear are not integrated here, so
+             leaving the service unexported closes an unnecessary IPC surface.
+             (Audit fix #4.) -->
+        <service
+            android:name="com.katplus.app.service.MusicPlaybackService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name="com.katplus.app.MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.KatPlus">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="katplus-auth" android:host="vk.ru" android:path="/blank.html" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

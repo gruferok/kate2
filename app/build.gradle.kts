@@ -1,0 +1,185 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("com.google.dagger.hilt.android")
+    id("com.google.devtools.ksp")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.vkontakte.music"
+    compileSdk = 34
+    // libmp3lame (src/main/cpp) is the MP3 encoder — Android has no platform
+    // MP3 encoder, MediaCodec only decodes it.
+    ndkVersion = "30.0.14904198"
+
+    defaultConfig {
+        applicationId = "com.vkontakte.music"
+        minSdk = 24
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        vectorDrawables {
+            useSupportLibrary = true
+        }
+
+        manifestPlaceholders["client_id"] = "2274003"
+        manifestPlaceholders["redirect_scheme"] = "katplus-auth"
+        buildConfigField("String", "BASE_URL", "\"http://10.0.2.2:8000/\"")
+        // The bootstrap URL serves GDrive OAuth creds, so it lives OUTSIDE the repo in
+        // ~/.gradle/gradle.properties: EMO_BOOTSTRAP_URL=https://drive.google.com/uc?export=download&id=<FILE_ID>
+        // Absent (e.g. cloud checkout) -> empty string -> GDrive bootstrap is simply skipped.
+        buildConfigField(
+            "String",
+            "EMO_BOOTSTRAP_URL",
+            "\"${(project.findProperty("EMO_BOOTSTRAP_URL") as? String) ?: ""}\""
+        )
+
+        // Real devices in use are arm64; armeabi-v7a covers older ARM phones and
+        // x86_64 keeps the emulator usable for perf/QA runs. Dropping x86 (32-bit)
+        // keeps the APK ~300 KB smaller — no such device is targeted.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+        externalNativeBuild {
+            cmake {
+                // Pure C, no C++ runtime needed.
+                arguments += listOf("-DANDROID_STL=none")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    signingConfigs {
+        create("releaseLocal") {
+            // Deliberately the DEBUG keystore, not a fresh one. The phone already
+            // carries a debug-signed install of com.vkontakte.music; Android only
+            // lets an update replace it if the signature matches. Signing release
+            // with the same key is therefore what makes `adb install -r` an
+            // in-place upgrade instead of an uninstall — and an uninstall would
+            // take the Room DB and every downloaded file in /sdcard/EMO with it.
+            // Swap in a real keystore before this is ever distributed.
+            storeFile = File(System.getProperty("user.home"), ".android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
+    buildTypes {
+        release {
+            // R8 stays OFF. The VK API layer is Gson reflection over data classes
+            // whose field names ARE the wire format, so shrinking without a full
+            // set of keep rules silently renames them and every response parses
+            // to nulls. The point of this build type is `debuggable=false` (ART
+            // gets to optimise properly, Compose drops its source-info tracking),
+            // which needs no shrinking at all.
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("releaseLocal")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    kotlinOptions {
+        jvmTarget = "21"
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+composeCompiler {
+    // Kotlin 2.0.0 ships strong skipping OFF (default from 2.0.20). Without it
+    // TrackCard is unskippable (List<> params + lambdas capturing the VM), so
+    // every download-progress tick recomposed EVERY visible track row — felt
+    // as scroll jank in Library/Liked while the queue was active. With strong
+    // skipping, unstable params compare by instance and lambdas are memoized,
+    // so unaffected rows skip.
+    enableStrongSkippingMode.set(true)
+}
+
+dependencies {
+    // Compose BOM
+    val composeBom = platform("androidx.compose:compose-bom:2024.05.00")
+    implementation(composeBom)
+    androidTestImplementation(composeBom)
+
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.activity:activity-compose:1.8.2")
+    implementation("androidx.navigation:navigation-compose:2.7.7")
+    implementation("androidx.core:core-ktx:1.12.0")
+    implementation("androidx.palette:palette:1.0.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.7.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
+    implementation("androidx.lifecycle:lifecycle-process:2.7.0")
+    implementation("androidx.browser:browser:1.8.0")
+
+
+    // Media3
+    val media3Version = "1.2.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
+    implementation("androidx.media3:media3-datasource:$media3Version")
+
+    // Hilt
+    implementation("com.google.dagger:hilt-android:2.51.1")
+    implementation("androidx.hilt:hilt-navigation-compose:1.2.0")
+    implementation("androidx.hilt:hilt-work:1.2.0")
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
+    ksp("com.google.dagger:hilt-android-compiler:2.51.1")
+    ksp("androidx.hilt:hilt-compiler:1.2.0")
+
+    // Room
+    val roomVersion = "2.6.1"
+    implementation("androidx.room:room-runtime:$roomVersion")
+    implementation("androidx.room:room-ktx:$roomVersion")
+    ksp("androidx.room:room-compiler:$roomVersion")
+
+    // Retrofit & OkHttp
+    implementation("com.squareup.retrofit2:retrofit:2.9.0")
+    implementation("com.squareup.retrofit2:converter-gson:2.9.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
+
+    // Coil
+    implementation("io.coil-kt:coil-compose:2.5.0")
+
+    // Reorderable lists (drag-and-drop in LazyColumn).
+    // 2.2.0 is pinned to androidx.compose 1.6.4 — matches our BOM 2024.05.00
+    // (Compose 1.6.7). Newer 2.4.x/2.5.x require Compose 1.7.0, which would
+    // force a BOM upgrade we don't need for this feature.
+    implementation("sh.calvin.reorderable:reorderable:2.2.0")
+
+    // Test
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:4.13.2")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
+}

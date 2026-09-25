@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Excludes anything sensitive from auto-backup and from cloud backup. The user's
+  VK access token + Google FCM receipt would otherwise survive `adb backup` and
+  Google Drive backup, which would leak a long-lived session credential to
+  anyone who can run that command on an unlocked device.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="user_session.xml" />
+    <exclude domain="sharedpref" path="vk_auth_cache.xml" />
+    <exclude domain="sharedpref" path="app_settings.xml" />
+    <exclude domain="sharedpref" path="vk_device_id.xml" />
+    <exclude domain="sharedpref" path="cache_recovery.xml" />
+    <exclude domain="file" path="app_log.txt" />
+</full-backup-content>

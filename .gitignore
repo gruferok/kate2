@@ -1,0 +1,71 @@
+# --- Gradle / Android build output -------------------------------------------
+.gradle/
+.kotlin/
+build/
+**/.cxx/
+captures/
+*.apk
+*.aab
+*.hprof
+.externalNativeBuild/
+
+# --- IDE ---------------------------------------------------------------------
+.idea/
+*.iml
+
+# --- Machine-local config ----------------------------------------------------
+# sdk.dir lives here; secrets (EMO_BOOTSTRAP_URL) go to ~/.gradle/gradle.properties.
+local.properties
+
+# --- Agent tooling (per-machine, may hold API keys) --------------------------
+.claude/settings.local.json
+.claude/worktrees/
+.openclaude-profile.json
+repomix.config.json
+repomix-output.txt
+
+# --- Reverse-engineering material (large, not source-of-truth) ---------------
+# Sometimes contains live test tokens. A real VK access_token was once
+# committed here (api_test.py); never again.
+archives/
+reverse/
+jadx/
+jadx_output/
+kotlin_output/
+decompiled_java/
+decompiled_res/
+vk_decompiled/
+
+# --- Local archives / backups ------------------------------------------------
+# GitHub rejects files > 100 MB; project snapshots never belong in history.
+/*.zip
+/*.rar
+/*.7z
+/*.bundle
+
+# --- Screenshots / ADB pulls used during dev ---------------------------------
+/*.png
+/*.jpg
+/ui*.xml
+/u*.xml
+/d*.xml
+/u_lib.xml
+/dump.xml
+/vk_dump.xml
+/vk_token*.xml
+/user_session.xml
+
+# --- Build / exploration logs ------------------------------------------------
+build_log*.txt
+build_error.txt
+explore_output.txt
+test_output.txt
+
+# --- Python helper sandboxes that aren't part of the Android app -------------
+main.py
+extract_clean.py
+extract_text.py
+requirements.txt
+
+# --- Stray broken-path artefacts from past tooling ---------------------------
+C*UsersMiia*MEMORY.md

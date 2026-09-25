@@ -1,0 +1,129 @@
+package main
+
+/*
+#include <jni.h>
+#include <stdlib.h>
+
+// Forward declaration of the Go function
+extern char* go_execute_request(const char* url, const char* method, const char* headersJson, const char* body);
+
+// JNI wrapper that handles the JVM object conversions
+JNIEXPORT jstring JNICALL Java_com_katplus_app_data_remote_NativeVkClient_ExecuteRequest(JNIEnv *env, jobject thiz, jstring url, jstring method, jstring headersJson, jstring body) {
+    const char *c_url = (*env)->GetStringUTFChars(env, url, NULL);
+    const char *c_method = (*env)->GetStringUTFChars(env, method, NULL);
+    const char *c_headers = (*env)->GetStringUTFChars(env, headersJson, NULL);
+    const char *c_body = (body != NULL) ? (*env)->GetStringUTFChars(env, body, NULL) : NULL;
+
+    char *result = go_execute_request(c_url, c_method, c_headers, c_body);
+
+    if (c_url) (*env)->ReleaseStringUTFChars(env, url, c_url);
+    if (c_method) (*env)->ReleaseStringUTFChars(env, method, c_method);
+    if (c_headers) (*env)->ReleaseStringUTFChars(env, headersJson, c_headers);
+    if (c_body) (*env)->ReleaseStringUTFChars(env, body, c_body);
+
+    jstring j_result = (*env)->NewStringUTF(env, result);
+    free(result);
+    return j_result;
+}
+*/
+import "C"
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	utls "github.com/refraction-networking/utls"
+)
+
+func main() {}
+
+//export go_execute_request
+func go_execute_request(url *C.char, method *C.char, headersJson *C.char, body *C.char) *C.char {
+	if url == nil || method == nil || headersJson == nil {
+		return C.CString("{\"error\": \"Invalid arguments: NULL pointer passed to go_execute_request\"}")
+	}
+	goUrl := C.GoString(url)
+	goMethod := C.GoString(method)
+	goHeadersJson := C.GoString(headersJson)
+
+	var goBody string
+	if body != nil {
+		goBody = C.GoString(body)
+	}
+
+	result, err := performRequest(goUrl, goMethod, goHeadersJson, goBody)
+	if err != nil {
+		errRes := map[string]string{"error": err.Error()}
+		errBytes, _ := json.Marshal(errRes)
+		return C.CString(string(errBytes))
+	}
+	return C.CString(result)
+}
+
+func performRequest(urlStr, method, headersJson, body string) (string, error) {
+	u, err := url.Parse(urlStr)
+	if err != nil {
+		return "", err
+	}
+
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := net.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			uconn := utls.UClient{
+				Config: &tls.Config{ServerName: u.Hostname()},
+				Conn:   conn,
+			}
+			err = uconn.Hello(utls.HelloChrome_120)
+			if err != nil {
+				conn.Close()
+				return nil, err
+			}
+			return &uconn, nil
+		},
+	}
+
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   30 * time.Second,
+	}
+
+	req, err := http.NewRequest(method, urlStr, strings.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+
+	// Official VK headers to match the fingerprint
+	req.Header.Set("User-Agent", "VK/8.25 (Android 13; Pixel 7)")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	res := struct {
+		Status int    `json:"status"`
+		Body   string `json:"body"`
+	}{
+		Status: resp.StatusCode,
+		Body:   string(bodyBytes),
+	}
+	resBytes, err := json.Marshal(res)
+	if err != nil {
+		return "", err
+	}
+	return string(resBytes), nil
+}
