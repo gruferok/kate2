@@ -1,0 +1,193 @@
+<UserControl x:Class="Emo.Desktop.Views.DownloadsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:Emo.Desktop.Controls"
+             xmlns:svc="clr-namespace:Emo.Desktop.Services"
+             xmlns:parts="clr-namespace:Emo.Desktop.Views.Parts"
+             x:Name="self">
+    <!--
+        DownloadsScreen: header actions (Пауза / Возобновить / папка), bulk row
+        (Перезапустить ошибки · Очистить готовые), the live queue with per-item
+        progress, then every downloaded track as a normal playable list.
+        DataContext = DownloadsPage.
+    -->
+    <UserControl.Resources>
+        <!-- One queue row: status disc, 40px cover, title/artist/status, progress while running, cancel/retry. -->
+        <DataTemplate x:Key="DownloadItemTemplate" DataType="{x:Type svc:DownloadItem}">
+            <Grid Margin="4,8" Background="Transparent">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="32" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="40" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Grid Width="32" Height="32">
+                    <Ellipse x:Name="disc" Fill="{StaticResource LayerBrush}" />
+                    <TextBlock x:Name="stateIcon" Text="&#xE823;" Style="{StaticResource IconText}" FontSize="16"
+                               Foreground="{StaticResource GrayBrush}" />
+                    <ctl:Spinner x:Name="spin" Width="24" Height="24" Stroke="{StaticResource PinkBrush}" Visibility="Collapsed" />
+                </Grid>
+
+                <Border Grid.Column="2" Width="40" Height="40" CornerRadius="6" Background="{StaticResource LayerBrush}" />
+                <Border Grid.Column="2" Width="40" Height="40" CornerRadius="6" svc:Cover.Size="40"
+                        svc:Cover.Fallback="{StaticResource EmoLogoBrush}" svc:Cover.Source="{Binding}" />
+
+                <StackPanel Grid.Column="4" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource TitleSmallText}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" MaxWidth="360" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding Artist}" Style="{StaticResource BodySmallText}" />
+                        <TextBlock x:Name="status" Grid.Column="1" Text="{Binding Status, StringFormat=' · {0}'}" Style="{StaticResource BodySmallText}" />
+                    </Grid>
+                    <ProgressBar x:Name="bar" Height="3" Margin="0,6,0,0" Minimum="0" Maximum="1"
+                                 Value="{Binding Progress, Mode=OneWay}" Visibility="Collapsed" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <Button Style="{StaticResource TextButton}" ToolTip="Скачать снова"
+                            Command="{Binding RetryCommand, Source={x:Static parts:DownloadSummary.Instance}}" CommandParameter="{Binding}"
+                            Visibility="{Binding CanRetry, Converter={StaticResource BoolToVis}}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE72C;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,6,0" />
+                            <TextBlock Text="Повторить" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource IconButton}" Content="&#xE711;" FontSize="14" Foreground="{StaticResource GrayBrush}"
+                            ToolTip="Отменить" Command="{Binding CancelCommand, Source={x:Static parts:DownloadSummary.Instance}}"
+                            CommandParameter="{Binding}" Visibility="{Binding IsActive, Converter={StaticResource BoolToVis}}" />
+                </StackPanel>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding State}" Value="Running">
+                    <Setter TargetName="stateIcon" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="disc" Property="Visibility" Value="Collapsed" />
+                    <Setter TargetName="spin" Property="Visibility" Value="Visible" />
+                    <Setter TargetName="bar" Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Done">
+                    <Setter TargetName="stateIcon" Property="Text" Value="&#xE930;" />
+                    <Setter TargetName="stateIcon" Property="Foreground" Value="{StaticResource BlushBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Failed">
+                    <Setter TargetName="stateIcon" Property="Text" Value="&#xEA39;" />
+                    <Setter TargetName="stateIcon" Property="Foreground" Value="{StaticResource DangerBrush}" />
+                    <Setter TargetName="status" Property="Foreground" Value="{StaticResource DangerBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding State}" Value="Canceled">
+                    <Setter TargetName="stateIcon" Property="Text" Value="&#xE769;" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ContentControl Style="{StaticResource PageHeader}">
+            <StackPanel Orientation="Horizontal" DataContext="{x:Static parts:DownloadSummary.Instance}">
+                <Button Style="{StaticResource IconButton}" Content="&#xE769;" Foreground="{StaticResource BlushBrush}" ToolTip="Пауза"
+                        Command="{Binding PauseAllCommand}" Visibility="{Binding HasPending, Converter={StaticResource BoolToVis}}" />
+                <Button Style="{StaticResource IconButton}" Content="&#xE768;" Foreground="{StaticResource BlushBrush}" ToolTip="Возобновить"
+                        Command="{Binding ResumeAllCommand}" Visibility="{Binding CanResume, Converter={StaticResource BoolToVis}}" />
+                <Button Style="{StaticResource TextButton}" Margin="4,0,8,0" ToolTip="{Binding DataContext.FolderPath, ElementName=self}"
+                        Command="{Binding DataContext.OpenFolderCommand, ElementName=self}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE838;" Style="{StaticResource IconText}" FontSize="14" Margin="0,0,8,0" />
+                        <TextBlock Text="Открыть папку" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </ContentControl>
+
+        <!-- Folder + bulk actions for finished / failed items. -->
+        <Grid Grid.Row="1" Margin="16,0,8,4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Style="{StaticResource BodySmallText}" VerticalAlignment="Center" Text="{Binding FolderPath, StringFormat='Папка: {0}'}" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" DataContext="{x:Static parts:DownloadSummary.Instance}">
+                <Button Style="{StaticResource TextButton}" Command="{Binding RetryFailedCommand}"
+                        Visibility="{Binding HasFailed, Converter={StaticResource BoolToVis}}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE72C;" Style="{StaticResource IconText}" FontSize="12" Margin="0,0,6,0" />
+                        <TextBlock Text="Перезапустить ошибки" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button Style="{StaticResource TextButton}" Foreground="{StaticResource GrayBrush}"
+                        Command="{Binding DataContext.ClearFinishedCommand, ElementName=self}"
+                        Visibility="{Binding HasFinished, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="Очистить готовые" FontSize="12" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Live queue: capped height, its own virtualized scroll. -->
+        <Border Grid.Row="2" Margin="16,4,16,8" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                BorderThickness="1" CornerRadius="8" Padding="0,8"
+                Visibility="{Binding HasItems, Source={x:Static parts:DownloadSummary.Instance}, Converter={StaticResource BoolToVis}}">
+            <DockPanel>
+                <Grid DockPanel.Dock="Top" Margin="16,0,16,4">
+                    <TextBlock Text="Очередь загрузок" Style="{StaticResource TitleSmallText}" />
+                    <TextBlock HorizontalAlignment="Right" Style="{StaticResource BodySmallText}"
+                               Text="{Binding CountText, Source={x:Static parts:DownloadSummary.Instance}}" />
+                </Grid>
+                <ProgressBar DockPanel.Dock="Top" Height="2" Margin="16,2,16,6" Minimum="0" Maximum="1"
+                             Foreground="{StaticResource BlushBrush}" Background="#337A7A8A"
+                             Value="{Binding Ratio, Source={x:Static parts:DownloadSummary.Instance}, Mode=OneWay}"
+                             Visibility="{Binding HasPending, Source={x:Static parts:DownloadSummary.Instance}, Converter={StaticResource BoolToVis}}" />
+                <ListBox Style="{StaticResource PlainListBox}" ItemsSource="{Binding Active}" MaxHeight="264"
+                         ItemTemplate="{StaticResource DownloadItemTemplate}" ItemContainerStyle="{StaticResource LibChunkItem}" />
+            </DockPanel>
+        </Border>
+
+        <!-- Downloaded tracks: count, filter, play/shuffle. -->
+        <Grid Grid.Row="3" Margin="16,4,16,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="Скачанные треки" Style="{StaticResource TitleMediumText}" />
+                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource BodySmallText}" />
+            </StackPanel>
+            <Grid Grid.Column="1" Width="280" Visibility="{Binding ShowFilter, Converter={StaticResource BoolToVis}}">
+                <TextBox x:Name="filter" MinHeight="40" Padding="36,0,34,0" Tag="Поиск в загрузках"
+                         Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock Text="&#xE721;" Style="{StaticResource IconText}" FontSize="14" Foreground="{StaticResource GrayBrush}"
+                           HorizontalAlignment="Left" Margin="14,0,0,0" IsHitTestVisible="False" />
+                <Button Style="{StaticResource IconButton}" Content="&#xE711;" FontSize="11" Width="28" Height="28"
+                        Foreground="{StaticResource GrayBrush}" HorizontalAlignment="Right" Margin="0,0,6,0" ToolTip="Очистить"
+                        Click="OnClearFilter" Visibility="{Binding FilterText, Converter={StaticResource NotEmptyToVis}}" />
+            </Grid>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="8,0,0,0"
+                        Visibility="{Binding Rows.Count, Converter={StaticResource NotEmptyToVis}}">
+                <Button Style="{StaticResource IconButton}" Content="&#xE8B1;" Foreground="{StaticResource BlushBrush}"
+                        ToolTip="Перемешать" Command="{Binding ShuffleAllCommand}" />
+                <Button Style="{StaticResource PlayButton}" Content="&#xE768;" Margin="8,0,0,0" ToolTip="Слушать всё"
+                        Command="{Binding PlayAllCommand}" />
+            </StackPanel>
+        </Grid>
+
+        <Grid Grid.Row="4">
+            <ListBox Style="{StaticResource PlainListBox}" ItemsSource="{Binding Rows}"
+                     ItemTemplate="{StaticResource TrackRowTemplate}" ItemContainerStyle="{StaticResource RowItem}"
+                     Padding="0,0,0,16" />
+            <ContentControl Style="{StaticResource MessageState}" Tag="&#xE896;" Content="{Binding Message}"
+                            Visibility="{Binding Message, Converter={StaticResource NotEmptyToVis}}" />
+        </Grid>
+    </Grid>
+</UserControl>

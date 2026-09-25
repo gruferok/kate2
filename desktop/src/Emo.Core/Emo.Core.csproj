@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Emo.Core</RootNamespace>
+    <!-- Everything here is platform-neutral so it can be unit-tested on the
+         Linux build box; Windows-only pieces (DPAPI, WinRT playback) live in
+         Emo.Desktop. -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Emo.Core.Tests" />
+  </ItemGroup>
+
+</Project>

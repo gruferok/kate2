@@ -1,0 +1,106 @@
+<!--
+    DiscoveryListScreen.kt for the TrackListPage family opened from discovery:
+    SimilarPage, ArtistTracksPage, SectionPage ("Показать все") and
+    PlaylistTracksPage. Top bar with back + title + subtitle, an action row
+    (Слушать / Перемешать / Сохранить плейлист, filter for playlists), then ONE
+    virtualized list: section playlists, section artists, tracks, load-more footer.
+-->
+<UserControl x:Class="Emo.Desktop.Views.DiscoveryListView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:Emo.Desktop.Controls"
+             xmlns:parts="clr-namespace:Emo.Desktop.Views.Parts"
+             Background="{StaticResource VoidBrush}">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/EMO;component/Views/Parts/DiscoveryParts.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <parts:RowTemplateSelector x:Key="RowTemplates"
+                                       TrackTemplate="{StaticResource TrackRowTemplate}"
+                                       PlaylistTemplate="{StaticResource PlaylistRowTemplate}"
+                                       ArtistTemplate="{StaticResource ArtistRowTemplate}" />
+            <parts:RowContainerStyleSelector x:Key="RowContainers"
+                                             TrackStyle="{StaticResource RowItem}"
+                                             OtherStyle="{StaticResource DiscPlainItem}" />
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ContentControl Style="{StaticResource PageHeader}">
+            <StackPanel Orientation="Horizontal">
+                <!-- Refreshing over content already shown (cached playlist copy): small, out of the way. -->
+                <ctl:Spinner x:Name="BusySpinner" Width="20" Height="20" Stroke="{StaticResource PinkBrush}"
+                             Margin="0,0,10,0" VerticalAlignment="Center" Visibility="Collapsed" />
+                <Button x:Name="RefreshButton" Style="{StaticResource IconButton}" Content="&#xE72C;" FontSize="16"
+                        Foreground="{StaticResource GrayBrush}" ToolTip="Обновить" Command="{Binding RefreshCommand}"
+                        Visibility="Collapsed" />
+            </StackPanel>
+        </ContentControl>
+
+        <!-- Actions row: Pink "Слушать", outlined secondaries in Blush. -->
+        <Grid x:Name="ActionBar" Grid.Row="1" Margin="16,0,16,10" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <WrapPanel Orientation="Horizontal">
+                <Button Style="{StaticResource PillButton}" Command="{Binding PlayAllCommand}" Margin="0,0,8,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE768;" Style="{StaticResource DiscButtonGlyph}" />
+                        <TextBlock Text="Слушать" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button Style="{StaticResource OutlinedButton}" Command="{Binding ShuffleAllCommand}" Margin="0,0,8,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE8B1;" Style="{StaticResource DiscButtonGlyph}" />
+                        <TextBlock Text="Перемешать" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <!-- Follow / copy isn't idempotent (a second tap copies again): disarms after one click. -->
+                <Button x:Name="SaveButton" Style="{StaticResource OutlinedButton}" Click="OnSaveClick" Visibility="Collapsed"
+                        ToolTip="Добавить плейлист в вашу музыку VK">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE710;" Style="{StaticResource DiscButtonGlyph}" />
+                        <TextBlock Text="Сохранить плейлист" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </WrapPanel>
+            <Grid x:Name="FilterBox" Grid.Column="2" Width="260" VerticalAlignment="Center" Visibility="Collapsed">
+                <TextBox Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged}" Tag="Поиск в списке"
+                         MinHeight="40" Padding="36,0,12,0" />
+                <TextBlock Text="&#xE721;" Style="{StaticResource IconText}" FontSize="14" Foreground="{StaticResource GrayBrush}"
+                           HorizontalAlignment="Left" Margin="13,0,0,0" IsHitTestVisible="False" />
+            </Grid>
+        </Grid>
+
+        <Grid Grid.Row="2">
+            <!-- DataContext = the page (ITrackQueueSource): double-click queues the page's rows. -->
+            <ListBox x:Name="ItemsList" Style="{StaticResource PlainListBox}"
+                     ItemTemplateSelector="{StaticResource RowTemplates}"
+                     ItemContainerStyleSelector="{StaticResource RowContainers}"
+                     Visibility="Collapsed" />
+
+            <ctl:Spinner x:Name="CenterSpinner" Stroke="{StaticResource PinkBrush}" HorizontalAlignment="Center"
+                         VerticalAlignment="Center" Visibility="Collapsed" />
+
+            <StackPanel x:Name="MessagePanel" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+                <ContentControl x:Name="MessageText" Style="{StaticResource MessageState}" Tag="&#xE8D6;" />
+                <Button x:Name="RetryButton" Style="{StaticResource OutlinedButton}" HorizontalAlignment="Center"
+                        Command="{Binding RefreshCommand}" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE72C;" Style="{StaticResource DiscButtonGlyph}" />
+                        <TextBlock Text="Повторить" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</UserControl>

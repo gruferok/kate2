@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- 19041 SDK projection gives MediaPlayer / AdaptiveMediaSource / SMTC;
+         the app itself runs on Windows 10 1809+ (17763). -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Emo.Desktop</RootNamespace>
+    <AssemblyName>EMO</AssemblyName>
+    <Product>EMO</Product>
+    <AssemblyTitle>EMO</AssemblyTitle>
+    <Description>EMO — музыкальный клиент VK для Windows</Description>
+    <Version>0.1.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\emo.ico</ApplicationIcon>
+    <!-- Only ru/en satellite resources; the rest is dead weight in the publish folder. -->
+    <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
+    <!-- Low-footprint GC for a UI app that mostly idles: workstation,
+         non-concurrent (no background GC thread), heap given back eagerly. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+
+  <!-- Publish (build.cmd): precompiled code starts faster and burns less CPU
+       on JIT during the first minutes of use. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Emo.Core\Emo.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\emo.ico" />
+  </ItemGroup>
+
+</Project>

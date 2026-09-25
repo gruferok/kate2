@@ -1,0 +1,267 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:vm="clr-namespace:Emo.Desktop.ViewModels"
+                    xmlns:svc="clr-namespace:Emo.Desktop.Services"
+                    xmlns:beh="clr-namespace:Emo.Desktop.Behaviors"
+                    xmlns:inf="clr-namespace:Emo.Desktop.Infrastructure">
+
+    <inf:BoolToVisibilityConverter x:Key="BoolToVis" />
+    <inf:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True" />
+    <inf:NotEmptyToVisibilityConverter x:Key="NotEmptyToVis" />
+    <inf:NotEmptyToVisibilityConverter x:Key="EmptyToVis" Invert="True" />
+    <inf:EnumEqualsConverter x:Key="EnumEquals" />
+
+    <!--
+        TrackCard (MusicComponents.kt): 12x8 padding, 52px cover (6 radius, EMO
+        mark fallback on Layer), 12px gap, title 16 SemiBold / artist 14 Gray,
+        "Недоступно" pill, then 36px round buttons: download state, add to my
+        music (Blush), heart (Pink), more (Gray). Double-click plays within the
+        list; right-click or ⋮ opens the sheet-style menu (TrackMenu).
+        Use with ItemContainerStyle="{StaticResource RowItem}".
+    -->
+    <DataTemplate x:Key="TrackRowTemplate" DataType="{x:Type vm:TrackRow}">
+        <Grid x:Name="root" Background="Transparent" Margin="4,8" beh:TrackRowBehavior.IsEnabled="True">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="52" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Width="52" Height="52" CornerRadius="6" Background="{StaticResource LayerBrush}" />
+            <Border Width="52" Height="52" CornerRadius="6" svc:Cover.Size="52"
+                    svc:Cover.Fallback="{StaticResource EmoLogoBrush}" svc:Cover.Source="{Binding}" />
+            <Border x:Name="nowOverlay" Width="52" Height="52" CornerRadius="6" Background="#99000000" Visibility="Collapsed">
+                <TextBlock Text="&#xE9E9;" Style="{StaticResource IconText}" Foreground="{StaticResource BlushBrush}" />
+            </Border>
+            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                <TextBlock x:Name="title" Text="{Binding Title}" Style="{StaticResource TitleMediumText}" />
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="artist" Text="{Binding Artist}" Style="{StaticResource BodyMediumText}" MaxWidth="600" />
+                    <Border Background="{StaticResource BadgeBrush}" CornerRadius="6" Padding="6,2" Margin="8,0,0,0"
+                            VerticalAlignment="Center" Visibility="{Binding IsUnavailable, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="Недоступно" FontSize="10" FontWeight="Medium" Foreground="{StaticResource WhiteBrush}" />
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                <Button x:Name="dl" Style="{StaticResource IconButton}" Content="&#xE896;" Foreground="{StaticResource GrayBrush}"
+                        ToolTip="Скачать" Command="{x:Static beh:TrackCommands.DownloadToggle}" CommandParameter="{Binding}" />
+                <Button Style="{StaticResource IconButton}" Content="&#xE710;" Foreground="{StaticResource BlushBrush}"
+                        ToolTip="Добавить в мою музыку" Command="{x:Static beh:TrackCommands.AddToLibrary}" CommandParameter="{Binding}"
+                        Visibility="{Binding CanAddToLibrary, Converter={StaticResource BoolToVis}}" />
+                <Button x:Name="heart" Style="{StaticResource IconButton}" Content="&#xEB51;" Foreground="{StaticResource PinkBrush}"
+                        ToolTip="Нравится" Command="{x:Static beh:TrackCommands.ToggleLike}" CommandParameter="{Binding}" />
+                <Button Style="{StaticResource IconButton}" Content="&#xE712;" Foreground="{StaticResource GrayBrush}"
+                        ToolTip="Ещё" beh:TrackRowBehavior.MenuButton="True" />
+            </StackPanel>
+        </Grid>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                <Setter TargetName="title" Property="Foreground" Value="{StaticResource BlushBrush}" />
+                <Setter TargetName="nowOverlay" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsUnavailable}" Value="True">
+                <Setter TargetName="title" Property="Foreground" Value="{StaticResource GrayDimBrush}" />
+                <Setter TargetName="artist" Property="Foreground" Value="{StaticResource GrayDimBrush}" />
+                <Setter TargetName="dl" Property="IsEnabled" Value="False" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsLiked}" Value="True">
+                <Setter TargetName="heart" Property="Content" Value="&#xEB52;" />
+                <Setter TargetName="heart" Property="ToolTip" Value="Убрать из понравившихся" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsDownloading}" Value="True">
+                <Setter TargetName="dl" Property="Foreground" Value="{StaticResource PinkBrush}" />
+                <Setter TargetName="dl" Property="ToolTip" Value="Скачивается…" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsDownloaded}" Value="True">
+                <Setter TargetName="dl" Property="Content" Value="&#xE930;" />
+                <Setter TargetName="dl" Property="Foreground" Value="{StaticResource BlushBrush}" />
+                <Setter TargetName="dl" Property="ToolTip" Value="Скачан — нажмите, чтобы удалить файл" />
+                <Setter TargetName="dl" Property="IsEnabled" Value="True" />
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- PlaylistRow (PlaylistScreen.kt): 48 cover (QueueMusic glyph on Surface as fallback), title 14 SemiBold, count 12 Gray. -->
+    <DataTemplate x:Key="PlaylistRowTemplate" DataType="{x:Type vm:PlaylistRow}">
+        <Button Style="{StaticResource RowButton}" Padding="12,6" Command="{x:Static beh:TrackCommands.OpenPlaylist}" CommandParameter="{Binding}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="48" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Width="48" Height="48" CornerRadius="6" Background="{StaticResource SurfaceBrush}">
+                    <TextBlock Text="&#xE8D6;" Style="{StaticResource IconText}" Foreground="{StaticResource PinkBrush}" />
+                </Border>
+                <Border Width="48" Height="48" CornerRadius="6" svc:Cover.Size="48" svc:Cover.Source="{Binding}" />
+                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource TitleSmallText}" />
+                    <TextBlock Text="{Binding Subtitle}" Style="{StaticResource BodySmallText}" />
+                </StackPanel>
+            </Grid>
+        </Button>
+    </DataTemplate>
+
+    <!-- PlaylistTile (DiscoveryComponents.kt): 140px cover, 8 radius, title + subtitle. -->
+    <DataTemplate x:Key="PlaylistTileTemplate" DataType="{x:Type vm:PlaylistRow}">
+        <Button Style="{StaticResource RowButton}" Padding="6" Width="152" Margin="0,0,6,6"
+                Command="{x:Static beh:TrackCommands.OpenPlaylist}" CommandParameter="{Binding}">
+            <StackPanel>
+                <Grid Width="140" Height="140">
+                    <Border CornerRadius="8" Background="{StaticResource LayerBrush}">
+                        <TextBlock Text="&#xE8D6;" Style="{StaticResource IconText}" FontSize="48" Foreground="{StaticResource PinkBrush}" />
+                    </Border>
+                    <Border CornerRadius="8" svc:Cover.Size="140" svc:Cover.Source="{Binding}" />
+                </Grid>
+                <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource WhiteBrush}"
+                           TextTrimming="CharacterEllipsis" Margin="0,6,0,0" />
+                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource BodySmallText}" />
+            </StackPanel>
+        </Button>
+    </DataTemplate>
+
+    <!-- ArtistRow: 52 circle avatar (person glyph on Layer), name 16 SemiBold. -->
+    <DataTemplate x:Key="ArtistRowTemplate" DataType="{x:Type vm:ArtistRow}">
+        <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{x:Static beh:TrackCommands.OpenArtist}" CommandParameter="{Binding}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="52" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Width="52" Height="52" CornerRadius="26" Background="{StaticResource LayerBrush}">
+                    <TextBlock Text="&#xE77B;" Style="{StaticResource IconText}" FontSize="24" Foreground="{StaticResource GrayBrush}" />
+                </Border>
+                <Border Width="52" Height="52" CornerRadius="26" svc:Cover.Size="52" svc:Cover.Source="{Binding}" />
+                <TextBlock Grid.Column="2" Text="{Binding Name}" Style="{StaticResource TitleMediumText}" VerticalAlignment="Center" />
+            </Grid>
+        </Button>
+    </DataTemplate>
+
+    <!-- ArtistTile: 104 wide, 96 circle avatar, name centered. -->
+    <DataTemplate x:Key="ArtistTileTemplate" DataType="{x:Type vm:ArtistRow}">
+        <Button Style="{StaticResource RowButton}" Padding="4" Width="112" Margin="0,0,6,6"
+                Command="{x:Static beh:TrackCommands.OpenArtist}" CommandParameter="{Binding}">
+            <StackPanel HorizontalAlignment="Center">
+                <Grid Width="96" Height="96">
+                    <Border CornerRadius="48" Background="{StaticResource LayerBrush}">
+                        <TextBlock Text="&#xE77B;" Style="{StaticResource IconText}" FontSize="40" Foreground="{StaticResource GrayBrush}" />
+                    </Border>
+                    <Border CornerRadius="48" svc:Cover.Size="96" svc:Cover.Source="{Binding}" />
+                </Grid>
+                <TextBlock Text="{Binding Name}" FontSize="14" Foreground="{StaticResource WhiteBrush}" TextAlignment="Center"
+                           TextTrimming="CharacterEllipsis" Margin="0,6,0,0" MaxWidth="104" />
+            </StackPanel>
+        </Button>
+    </DataTemplate>
+
+    <DataTemplate x:Key="FriendRowTemplate" DataType="{x:Type vm:FriendRow}">
+        <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{x:Static beh:TrackCommands.OpenFriend}" CommandParameter="{Binding}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="48" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Width="48" Height="48" CornerRadius="24" Background="{StaticResource LayerBrush}">
+                    <TextBlock Text="&#xE77B;" Style="{StaticResource IconText}" Foreground="{StaticResource GrayBrush}" />
+                </Border>
+                <Border Width="48" Height="48" CornerRadius="24" svc:Cover.Size="48" svc:Cover.Source="{Binding}" />
+                <TextBlock Grid.Column="2" Text="{Binding Name}" Style="{StaticResource TitleMediumText}" VerticalAlignment="Center" />
+            </Grid>
+        </Button>
+    </DataTemplate>
+
+    <!-- Queue row (MusicPlayerScreen queue drawer): 44 cover, EQ glyph + Blush title when current, remove ×. -->
+    <DataTemplate x:Key="QueueRowTemplate" DataType="{x:Type vm:QueueRow}">
+        <Grid Background="Transparent" Margin="4,6">
+            <Grid.InputBindings>
+                <MouseBinding Gesture="LeftDoubleClick" Command="{x:Static beh:TrackCommands.PlayQueueRow}" CommandParameter="{Binding}" />
+            </Grid.InputBindings>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="44" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Width="44" Height="44" CornerRadius="6" Background="{StaticResource LayerBrush}" />
+            <Border Width="44" Height="44" CornerRadius="6" svc:Cover.Size="44" svc:Cover.Fallback="{StaticResource EmoLogoBrush}" svc:Cover.Source="{Binding}" />
+            <Border x:Name="eq" Width="44" Height="44" CornerRadius="6" Background="#99000000" Visibility="Collapsed">
+                <TextBlock Text="&#xE9E9;" Style="{StaticResource IconText}" Foreground="{StaticResource BlushBrush}" />
+            </Border>
+            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                <TextBlock x:Name="title" Text="{Binding Title}" Style="{StaticResource TitleSmallText}" />
+                <TextBlock Text="{Binding Artist}" Style="{StaticResource BodySmallText}" />
+            </StackPanel>
+            <Button Grid.Column="3" Style="{StaticResource IconButton}" Content="&#xE711;" FontSize="14" Foreground="{StaticResource GrayBrush}"
+                    ToolTip="Убрать из очереди" Command="{x:Static beh:TrackCommands.RemoveQueueRow}" CommandParameter="{Binding}" />
+        </Grid>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                <Setter TargetName="title" Property="Foreground" Value="{StaticResource BlushBrush}" />
+                <Setter TargetName="eq" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!--
+        ScreenHeader / DiscoveryTopBar in one: set Tag = the page view model.
+        Root pages: 28 Bold title + EMO mark (34px, 65%); pushed pages: back
+        arrow + 22 Bold title + 12 Gray subtitle. Content = trailing actions.
+    -->
+    <Style x:Key="PageHeader" TargetType="ContentControl">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContentControl">
+                    <Grid x:Name="grid" Margin="16,24,8,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="back" Style="{StaticResource IconButton}" Content="&#xE72B;" Margin="0,0,8,0" Visibility="Collapsed"
+                                Command="{Binding DataContext.GoBackCommand, RelativeSource={RelativeSource AncestorType=Window}}" ToolTip="Назад" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="title" Text="{Binding Title}" Style="{StaticResource HeadlineText}" />
+                            <TextBlock x:Name="subtitle" Text="{Binding Subtitle}" Style="{StaticResource BodySmallText}"
+                                       Visibility="Collapsed" />
+                        </StackPanel>
+                        <Image x:Name="logo" Grid.Column="2" Source="{StaticResource EmoLogo}" Width="34" Height="34" Opacity="0.65"
+                               Margin="12,0,0,0" VerticalAlignment="Center" />
+                        <ContentPresenter Grid.Column="4" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <DataTrigger Binding="{Binding DataContext.CanGoBack, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                            <Setter TargetName="back" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="logo" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="title" Property="Style" Value="{StaticResource TitleLargeText}" />
+                            <Setter TargetName="subtitle" Property="Visibility" Value="{Binding Subtitle, Converter={StaticResource NotEmptyToVis}}" />
+                            <Setter TargetName="grid" Property="Margin" Value="8,12,8,8" />
+                        </DataTrigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- MessageState: 64px Gray icon + 16 Gray text (Tag = glyph, Content = text). -->
+    <Style x:Key="MessageState" TargetType="ContentControl">
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContentControl">
+                    <StackPanel Margin="24" MaxWidth="420">
+                        <TextBlock Text="{TemplateBinding Tag}" Style="{StaticResource IconText}" FontSize="64" Foreground="{StaticResource GrayBrush}" />
+                        <TextBlock Text="{TemplateBinding Content}" FontSize="16" Foreground="{StaticResource GrayBrush}" TextAlignment="Center"
+                                   TextWrapping="Wrap" Margin="0,12,0,0" />
+                    </StackPanel>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+</ResourceDictionary>
