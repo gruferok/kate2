@@ -40,8 +40,9 @@ For agent-style context (sharp pointers, "where do I touch X"), read
 
 ## Build
 
-Requires JDK 17+ (Android Studio's bundled JBR works) and Android SDK
-with `platform-tools` available.
+Requires JDK 21 (the build targets Java 21), Android SDK (compileSdk 34)
+with `platform-tools`, NDK 30.0.14904198 and CMake 3.22.1 (for the
+libmp3lame JNI).
 
 ```bash
 # Bash / Git Bash
@@ -76,9 +77,10 @@ right of Library) → "Расширенное хранилище" → "Разр�
 Migration runs automatically when you return to the app.
 
 To enable GDrive remote-control: set `EMO_BOOTSTRAP_URL` in
-`gradle.properties` to a public Drive URL serving the bootstrap JSON
-(`{client_id, client_secret, refresh_token}`). The file is gitignored
-because it's user-specific.
+`~/.gradle/gradle.properties` (user-level, outside the repo) to a public
+Drive URL serving the bootstrap JSON (`{client_id, client_secret,
+refresh_token}`). Never put it in the project's tracked
+`gradle.properties`: anyone holding the URL gets the Drive credentials.
 
 ## Repo layout
 
