@@ -94,8 +94,11 @@ def check(path):
         require(pos == len(signer), "unexpected signer suffix")
         digests, pos = lp(signed)
         certificates, pos = lp(signed, pos)
-        _, pos = lp(signed, pos)  # Additional attributes are not interpreted.
-        print(f"signer {index}: uninterpreted signed-data trailing bytes: {len(signed) - pos}")
+        attributes, pos = lp(signed, pos)  # Additional attributes are not interpreted.
+        print(f"signer {index}: signer={len(signer)}, signed-data={len(signed)}, "
+              f"signatures={len(signatures)}, public-key={len(public_key)} bytes")
+        print(f"signer {index}: digests={len(digests)}, certificates={len(certificates)}, "
+              f"attributes={len(attributes)}, trailing={len(signed) - pos} bytes")
         digests_by_id = {}
         signatures_by_id = {}
         for buf, target in ((digests, digests_by_id), (signatures, signatures_by_id)):
