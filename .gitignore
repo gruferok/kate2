@@ -70,3 +70,4 @@ requirements.txt
 
 # --- Stray broken-path artefacts from past tooling ---------------------------
 C*UsersMiia*MEMORY.md
+__pycache__/
