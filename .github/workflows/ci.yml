@@ -1,0 +1,119 @@
+name: CI
+
+# Real build + unit tests + APK.
+#
+# This is the only place the project can actually be built: it needs Gradle 8.14.3,
+# the Android SDK 34, NDK 30.0.14904198, CMake 3.22.1 and every AndroidX/Compose/
+# Hilt/Room artifact from Google's and Maven's repositories. None of those hosts are
+# reachable from the review sandbox, where only the JVM-only subset can be compiled
+# and tested (see rev/tools/jvm/ and rev/report/1_V15.md).
+#
+# Order matters: compile first (fastest signal), then the unit tests, then the APK —
+# so a Kotlin error fails the run in a couple of minutes instead of after an NDK
+# download and a full native build.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # A newer push to the same branch makes an in-flight run pointless.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GRADLE_OPTS: >-
+    -Dorg.gradle.jvmargs=-Xmx3g
+    -Dkotlin.daemon.jvm.options=-Xmx2g
+    -Dorg.gradle.parallel=true
+
+jobs:
+  build:
+    name: compile · test · assembleDebug
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # app/build.gradle.kts sets sourceCompatibility/targetCompatibility 21 and
+      # jvmTarget 21, so the toolchain must be a JDK 21.
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle (with build cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      # Provides cmdline-tools and the ANDROID_HOME/ANDROID_SDK_ROOT the Android
+      # Gradle Plugin looks for, so no local.properties is needed in CI.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      # Versions are pinned by the build files, not by whatever the runner image
+      # happens to ship: compileSdk/targetSdk 34, ndkVersion 30.0.14904198,
+      # cmake 3.22.1 (app/src/main/cpp/CMakeLists.txt builds libmp3lame).
+      - name: Install SDK packages
+        run: |
+          sdkmanager --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "platform-tools" \
+            "ndk;30.0.14904198" \
+            "cmake;3.22.1"
+          sdkmanager --list_installed
+
+      - name: Toolchain versions
+        run: |
+          java -version
+          ./gradlew --version
+
+      # 1. Compile everything the app is made of, including KSP (Hilt + Room) and
+      #    the Compose compiler. This is the step that catches most regressions.
+      - name: Compile Kotlin (debug)
+        run: ./gradlew :app:compileDebugKotlin --stacktrace
+
+      # 2. JVM unit tests: app/src/test (junit:junit:4.13.2). One class,
+      #    HeadlessQueueLogicTest, needs androidx.media3 on the classpath and so can
+      #    only run here. Reports are uploaded even when the run fails.
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # 3. The APK itself: native libmp3lame for arm64-v8a/armeabi-v7a/x86_64 plus
+      #    the Kotlin/Compose output. Debug signing uses the runner's generated
+      #    debug keystore; the release type is not built here because its
+      #    signingConfig points at ~/.android/debug.keystore (K-41 territory — a
+      #    real keystore has to replace it before distribution).
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Stop Gradle daemons
+        if: always()
+        run: ./gradlew --stop || true

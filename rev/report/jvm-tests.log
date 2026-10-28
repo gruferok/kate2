@@ -1,0 +1,103 @@
+JVM test harness — 2026-10-28T11:26:05Z
+kotlinc: info: kotlinc-jvm 2.4.21 (JRE 21.0.8+9-LTS)
+java   : openjdk version "21.0.8" 2025-07-15 LTS
+module : 226e255
+
+== 1/4 local dependencies
+  coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
+  provenance -> /home/user/kate2/rev/tools/jvm/libs/PROVENANCE.txt
+
+== 2/4 compiling 19 production files + 8 test classes
+  ok: 145 classes
+
+== 3/4 gson compat vs gson's own tokenizer
+gson compat self-test: checks=78 differences=0
+RESULT: MATCHES REAL GSON TOKENIZER
+
+== 4/4 project unit tests
+  PASS  LibraryMergeTest.complete refresh drops VK rows no longer on VK and takes VK order
+  PASS  LibraryMergeTest.duplicates are collapsed so positions stay unique
+  PASS  LibraryMergeTest.empty library takes the VK list as is
+  PASS  LibraryMergeTest.local imports survive a refresh and stay on top in their order
+  PASS  LibraryMergeTest.partial refresh keeps the unfetched tail after the fetched head
+  PASS  PageCursorTest.empty page stops even when the total claims more
+  PASS  PageCursorTest.first page of a single-page list stops
+  PASS  PageCursorTest.full page with more remaining keeps going
+  PASS  PageCursorTest.hard cap wins over the reported total
+  PASS  PageCursorTest.list exactly as long as the hard cap is complete
+  PASS  PageCursorTest.page of pure duplicates stops the loop
+  PASS  PageCursorTest.short page keeps going while the reported total says there is more
+  PASS  PageCursorTest.stops once the reported total is reached
+  PASS  PageCursorTest.stops when the total is overshot
+  PASS  PageCursorTest.sweep cut by the hard cap below the total is partial
+  PASS  PageCursorTest.sweep cut by the hard cap without a total is partial
+  PASS  PageCursorTest.sweep ended by a short page without a total is complete
+  PASS  PageCursorTest.sweep ended by an empty page below the total is complete
+  PASS  PageCursorTest.sweep that reached the total is complete
+  PASS  PageCursorTest.without a total a full page keeps going
+  PASS  PageCursorTest.without a total a short page is the end
+  PASS  VkCatalogParserTest.artist photo picks smallest rendition at least 300px
+  PASS  VkCatalogParserTest.default section blocks resolve with header titles and show-all ids
+  PASS  VkCatalogParserTest.followed playlist resolves to original owner and thumbs cover
+  PASS  VkCatalogParserTest.garbage and error bodies parse to nothing
+  PASS  VkCatalogParserTest.getSection shape and inline layout titles
+  PASS  VkCatalogParserTest.skipped titled block does not leak its show-all to the next header
+  PASS  VkCatalogParserTest.track artists list main then featured without duplicates
+  PASS  LibraryLayoutTest.fileName_builds_artist_dash_title_dot_ext
+  PASS  LibraryLayoutTest.freeFileName_never_returns_a_taken_name
+  PASS  LibraryLayoutTest.freeFileName_returns_clean_name_when_free
+  PASS  LibraryLayoutTest.freeFileName_suffix_is_per_extension
+  PASS  LibraryLayoutTest.homeCategory_priority_library_then_liked_then_playlist
+  PASS  LibraryLayoutTest.markedName_prefixes_arrow
+  PASS  LibraryLayoutTest.resolveNames_disambiguates_same_base_by_sorted_id
+  PASS  LibraryLayoutTest.sanitize_replaces_a_name_made_only_of_dots
+  PASS  LibraryLayoutTest.sanitize_replaces_forbidden_chars_and_trims
+  PASS  MediaCommandBusTest.activityRecreate_oldVmClearedAfterNewInit_keepsVmOwnership
+  PASS  MediaCommandBusTest.strayClear_neverGoesNegative
+  PASS  ClockSyncTest.docExample
+  PASS  ClockSyncTest.picksLowestRttSample
+  PASS  ClockSyncTest.rejectsNegativeAndHugeRtt
+  PASS  ClockSyncTest.windowDropsOldSamples
+  PASS  FollowSyncTest.cooldown_preventsSeekLoops_thenLeadAdapts
+  PASS  FollowSyncTest.expectedPosition_clampsToDuration
+  PASS  FollowSyncTest.failedSwitch_backsOffThenGivesUp
+  PASS  FollowSyncTest.invalidLeaderId_isTreatedLikeLocalTrack
+  PASS  FollowSyncTest.largeDrift_seeksToExpectedPlusLead
+  PASS  FollowSyncTest.loadingFollower_waits
+  PASS  FollowSyncTest.localLeaderTrack_isBlocked
+  PASS  FollowSyncTest.localPauseNotFromUs_stopsFollowing
+  PASS  FollowSyncTest.outputLatency_slowerOutputRunsAhead
+  PASS  FollowSyncTest.ownEndOfTrackPause_isNotAUserPause
+  PASS  FollowSyncTest.pausedLeader_pausesAndAlignsExactly
+  PASS  FollowSyncTest.playPause_isEdgeTriggeredOnTheLeader
+  PASS  FollowSyncTest.smallDrift_isIgnored
+  PASS  FollowSyncTest.successfulSwitch_resetsFailureCount
+  PASS  FollowSyncTest.switchesTrackWithLeadWhenDifferent
+  PASS  SyncCodecTest.deepNesting_isRejectedWithoutStackOverflow
+  PASS  SyncCodecTest.depthScan_ignoresBracketsInsideStrings
+  PASS  SyncCodecTest.leadAndLatencyFields_onTheWire
+  PASS  SyncCodecTest.queueWindow_dropsLocalTracksAndKeepsCurrent
+  PASS  SyncCodecTest.readLineLimited_splitsAndBounds
+  PASS  SyncCodecTest.sanitize_movesIndexPastUnplayableStart
+  PASS  SyncCodecTest.stateMessage_roundTripsThroughSignedFrame
+  PASS  SecureChannelTest.frameFromOtherSession_failsMac
+  PASS  SecureChannelTest.reflectedOwnFrame_failsMac
+  PASS  SecureChannelTest.reorderedOlderFrame_isRejected
+  PASS  SecureChannelTest.replayedFrame_isRejected
+  PASS  SecureChannelTest.signedFrame_verifiesOnPeer_andSeqIncreases
+  PASS  SecureChannelTest.staleTimestamp_isDroppedNotFatal
+  PASS  SecureChannelTest.tamperedPayload_failsMac
+  PASS  SyncCryptoTest.frameMac_matchesDocVectors
+  PASS  SyncCryptoTest.pairingKey_matchesDocVector
+  PASS  SyncCryptoTest.pbkdf2_rfcStyleSanity
+  PASS  SyncCryptoTest.pin_isSixDigits
+  PASS  SyncCryptoTest.proofs_matchDocVector
+  PASS  SyncCryptoTest.salt_isOrderedByIdButNoncesKeepRoleOrder
+
+passed=78 failed=0
+RESULT: OK
+
+== summary
+  gson compat self-test: PASS
+  project unit tests   : PASS
+  log                  : rev/report/jvm-tests.log
