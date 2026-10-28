@@ -1,7 +1,7 @@
-JVM test harness — 2026-10-28T11:26:05Z
+JVM test harness — 2026-10-28T11:28:22Z
 kotlinc: info: kotlinc-jvm 2.4.21 (JRE 21.0.8+9-LTS)
 java   : openjdk version "21.0.8" 2025-07-15 LTS
-module : 226e255
+module : cb3756b
 
 == 1/4 local dependencies
   coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
