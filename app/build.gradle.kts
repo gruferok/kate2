@@ -26,7 +26,8 @@ android {
         }
 
         manifestPlaceholders["client_id"] = "2274003"
-        manifestPlaceholders["redirect_scheme"] = "katplus-auth"
+        // `redirect_scheme` was only consumed by the `katplus-auth://` intent
+        // filter; that filter is gone (K-03), so the placeholder is gone too.
         buildConfigField("String", "BASE_URL", "\"http://10.0.2.2:8000/\"")
         // The bootstrap URL serves GDrive OAuth creds, so it lives OUTSIDE the repo in
         // ~/.gradle/gradle.properties: EMO_BOOTSTRAP_URL=https://drive.google.com/uc?export=download&id=<FILE_ID>
@@ -83,6 +84,11 @@ android {
             // gets to optimise properly, Compose drops its source-info tracking),
             // which needs no shrinking at all.
             isMinifyEnabled = false
+            // K-41: spell the flag out. The shipped `delivery/` APK came from the
+            // debug type (debuggable=true, so `adb run-as` reads the app's
+            // private prefs); the whole reason this build type exists is this
+            // one line, and it should never be an implicit default again.
+            isDebuggable = false
             signingConfig = signingConfigs.getByName("releaseLocal")
         }
     }

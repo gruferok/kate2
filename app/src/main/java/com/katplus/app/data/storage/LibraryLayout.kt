@@ -19,12 +19,20 @@ object LibraryLayout {
      * Android, collapse whitespace, cap length so the full path stays under
      * common limits. Mirrors the old ExternalStorageManager.sanitizeName.
      */
-    fun sanitize(s: String): String =
-        s.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
+    fun sanitize(s: String): String {
+        val cleaned = s.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(120)
-            .ifBlank { "untitled" }
+        // K-43: a name made only of dots is a path segment, not a name.
+        // `File(dir, "..")` resolves to the PARENT directory, so a playlist
+        // called ".." (the name comes straight from the VK account, see
+        // MusicRepositoryImpl.createPlaylist) placed its files in EMO/ instead
+        // of EMO/Playlists/<name>. Slashes never survive the replace above, so
+        // this is the only way out of the target directory.
+        if (cleaned.isNotEmpty() && cleaned.all { it == '.' }) return "_"
+        return cleaned.ifBlank { "untitled" }
+    }
 
     /** "Artist - Title", sanitized (no extension). */
     fun baseName(artist: String, title: String): String = sanitize("$artist - $title")

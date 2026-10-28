@@ -30,11 +30,16 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!-- K-02a: the two backup attributes take DIFFERENT document types.
+         `fullBackupContent` (API < 31) expects <full-backup-content>;
+         `dataExtractionRules` (API 31+) expects <data-extraction-rules>.
+         Pointing both at one file meant the modern path failed to parse and
+         silently excluded nothing. Keep the two files' lists identical. -->
     <application
         android:name="com.katplus.app.App"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
-        android:dataExtractionRules="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -85,12 +90,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="katplus-auth" android:host="vk.ru" android:path="/blank.html" />
-            </intent-filter>
+            <!-- K-03 / K-03b: the `katplus-auth://` VIEW filter was removed
+                 together with the handler in MainActivity. An exported activity
+                 that accepts a token from a URL fragment is a session-fixation
+                 primitive: the filter only ever matched IMPLICIT intents, so a
+                 caller that names the component directly
+                 (`am start -n .../MainActivity -d 'katplus-auth://x/#access_token=…'`)
+                 never had host/path enforced against it. The exact set of
+                 platform restrictions around exported components differs by
+                 release (see `5_V11` FIX-09) — the reason the handler is gone is
+                 that nothing in this build opens an OAuth page at all, so it had
+                 no legitimate caller to protect. -->
         </activity>
     </application>
 

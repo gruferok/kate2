@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  K-02a — backup / device-transfer exclusions for API 31+
+  (`android:dataExtractionRules`).
+
+  A `<data-extraction-rules>` document is NOT interchangeable with
+  `<full-backup-content>`: on API 31+ the platform parses this file with its own
+  schema, so the exclusion list has to exist twice. Both documents must carry
+  the SAME set of `(domain, path)` pairs — twelve each in the two sections below
+  — and that is checked by set equality, not by eye (`1_V14` §3).
+
+  FIX-09 (`5_V11`): the earlier version of this comment asserted a universal
+  "fail open" for a parse error. That is not something the AOSP code guarantees
+  for every version and transport, so the claim is now: this file is the one the
+  platform reads from API 31 on, and whether the exclusions are actually applied
+  is a device question — test `#16` (`bmgr backupnow` on API 30 and API 34).
+
+  Excluded: VK session, cached FCM receipt, app settings (bootstrap
+  client_secret/refresh_token), device id, recovery flags, the LAN pairing key
+  ring (`lan_sync`, plain-hex `keyHex`), the playback queue snapshot
+  (`playback_state`, K-44 — listening history), the Room library database and
+  the on-device log that FileProvider exposes.
+-->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <exclude domain="sharedpref" path="user_session.xml" />
+        <exclude domain="sharedpref" path="vk_auth_cache.xml" />
+        <exclude domain="sharedpref" path="app_settings.xml" />
+        <exclude domain="sharedpref" path="vk_device_id.xml" />
+        <exclude domain="sharedpref" path="cache_recovery.xml" />
+        <exclude domain="sharedpref" path="lan_sync.xml" />
+        <exclude domain="sharedpref" path="playback_state.xml" />
+        <exclude domain="database" path="music_db" />
+        <exclude domain="database" path="music_db-wal" />
+        <exclude domain="database" path="music_db-shm" />
+        <exclude domain="database" path="music_db-journal" />
+        <exclude domain="file" path="app_log.txt" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="user_session.xml" />
+        <exclude domain="sharedpref" path="vk_auth_cache.xml" />
+        <exclude domain="sharedpref" path="app_settings.xml" />
+        <exclude domain="sharedpref" path="vk_device_id.xml" />
+        <exclude domain="sharedpref" path="cache_recovery.xml" />
+        <exclude domain="sharedpref" path="lan_sync.xml" />
+        <exclude domain="sharedpref" path="playback_state.xml" />
+        <exclude domain="database" path="music_db" />
+        <exclude domain="database" path="music_db-wal" />
+        <exclude domain="database" path="music_db-shm" />
+        <exclude domain="database" path="music_db-journal" />
+        <exclude domain="file" path="app_log.txt" />
+    </device-transfer>
+</data-extraction-rules>
