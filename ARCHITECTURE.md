@@ -24,7 +24,7 @@ bump Room, or change a cross-cutting invariant.
     5. `storageMigration.migrateHlsOnce()` — ports HLS bytes from SimpleCache to `/sdcard/EMO/_audio/<id>.m4a` via MediaMuxer remux.
     6. `storageMigration.validateCachedFlagsOnce()` — drops `isCached` for rows whose bytes are no longer reachable.
     7. `storageMigration.migrateOnce()` + folder layout creation.
-- `MainActivity.kt` — single-activity host. NavHost routes between `login / library / search / liked / playlists / friends / player / equalizer / logs`. Handles `katplus-auth://` deep link.
+- `MainActivity.kt` — single-activity host. NavHost routes between `login / library / search / liked / playlists / friends / player / equalizer / logs`. It does **not** handle the `katplus-auth://` deep link any more (K-03: the handler trusted an `access_token` from the URL fragment, and an explicit intent bypasses intent filters — see the comment in `onCreate`).
 
 ## `data/` — non-UI everything
 

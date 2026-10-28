@@ -1,9 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Excludes anything sensitive from auto-backup and from cloud backup. The user's
-  VK access token + Google FCM receipt would otherwise survive `adb backup` and
-  Google Drive backup, which would leak a long-lived session credential to
-  anyone who can run that command on an unlocked device.
+  K-02a / K-02b — backup exclusions for API < 31 (`android:fullBackupContent`).
+
+  This file is read ONLY on devices below API 31. From API 31 on the platform
+  reads `res/xml/data_extraction_rules.xml` instead (`android:dataExtractionRules`);
+  the two files deliberately carry the same exclusion list. Keeping one file for
+  both attributes was the original bug: a `<full-backup-content>` root is not a
+  valid `<data-extraction-rules>` document, so on modern Android *nothing* was
+  excluded while the comment below claimed otherwise.
+
+  Excluded here:
+    * the VK session prefs and the cached Google FCM receipt (both are
+      long-lived credentials that would survive `adb backup` and cloud backup);
+    * the app settings blob (holds the bootstrap client_secret/refresh_token);
+    * the LAN pairing key ring (`lan_sync`) — `keyHex` is stored as plain hex,
+      and it authenticates playback commands to paired devices;
+    * the Room library database (`music_db` + its WAL/journal siblings) — the
+      library, playlists and listening history;
+    * the on-device debug log that is also exposed through FileProvider.
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="user_session.xml" />
@@ -11,5 +25,10 @@
     <exclude domain="sharedpref" path="app_settings.xml" />
     <exclude domain="sharedpref" path="vk_device_id.xml" />
     <exclude domain="sharedpref" path="cache_recovery.xml" />
+    <exclude domain="sharedpref" path="lan_sync.xml" />
+    <exclude domain="database" path="music_db" />
+    <exclude domain="database" path="music_db-wal" />
+    <exclude domain="database" path="music_db-shm" />
+    <exclude domain="database" path="music_db-journal" />
     <exclude domain="file" path="app_log.txt" />
 </full-backup-content>

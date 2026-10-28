@@ -211,9 +211,28 @@ class Mp3Transcoder @Inject constructor(
                 runCatching { part.delete() }
                 return@withContext false
             }
-            runCatching { if (dest.exists()) dest.delete() }
+            // K-06 class (delete-before-commit): the previous code deleted an
+            // existing `dest` BEFORE the rename and then copied over the gap, so
+            // one failed rename destroyed the earlier conversion and the copy
+            // had nothing to replace. rename(2) replaces the destination
+            // atomically — use it directly and never remove `dest` on a path
+            // that can still fail.
             if (!part.renameTo(dest)) {
-                runCatching { part.copyTo(dest, overwrite = true) }
+                // Fallback without data loss: prepare a sibling copy first, then
+                // swap it in. `dest` is untouched until the swap succeeds.
+                val swap = File(dest.parentFile, "${dest.name}.swap")
+                runCatching { if (swap.exists()) swap.delete() }
+                val prepared = runCatching { part.copyTo(swap, overwrite = true); true }
+                    .getOrDefault(false)
+                if (!prepared || !swap.renameTo(dest)) {
+                    runCatching { swap.delete() }
+                    runCatching { part.delete() }
+                    appLogger.w(
+                        TAG,
+                        "transcode: ${source.name} could not publish ${part.name} -> ${dest.name}"
+                    )
+                    return@withContext false
+                }
                 runCatching { part.delete() }
             }
             val ok = dest.exists() && dest.length() >= MIN_OUTPUT_BYTES

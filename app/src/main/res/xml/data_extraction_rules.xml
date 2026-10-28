@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  K-02a — backup / device-transfer exclusions for API 31+
+  (`android:dataExtractionRules`).
+
+  A `<data-extraction-rules>` document is NOT interchangeable with
+  `<full-backup-content>`: the platform refuses to parse the latter here and
+  fails open, i.e. with no exclusions at all. This file must therefore exist
+  separately and list the same paths as `backup_rules.xml`; both are kept in
+  sync by hand (there are only six objects, and a mismatch is visible in review).
+
+  Excluded: VK session, cached FCM receipt, app settings (bootstrap
+  client_secret/refresh_token), device id, recovery flags, the LAN pairing key
+  ring (`lan_sync`, plain-hex `keyHex`), the Room library database and the
+  on-device log that FileProvider exposes.
+-->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <exclude domain="sharedpref" path="user_session.xml" />
+        <exclude domain="sharedpref" path="vk_auth_cache.xml" />
+        <exclude domain="sharedpref" path="app_settings.xml" />
+        <exclude domain="sharedpref" path="vk_device_id.xml" />
+        <exclude domain="sharedpref" path="cache_recovery.xml" />
+        <exclude domain="sharedpref" path="lan_sync.xml" />
+        <exclude domain="database" path="music_db" />
+        <exclude domain="database" path="music_db-wal" />
+        <exclude domain="database" path="music_db-shm" />
+        <exclude domain="database" path="music_db-journal" />
+        <exclude domain="file" path="app_log.txt" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="user_session.xml" />
+        <exclude domain="sharedpref" path="vk_auth_cache.xml" />
+        <exclude domain="sharedpref" path="app_settings.xml" />
+        <exclude domain="sharedpref" path="vk_device_id.xml" />
+        <exclude domain="sharedpref" path="cache_recovery.xml" />
+        <exclude domain="sharedpref" path="lan_sync.xml" />
+        <exclude domain="database" path="music_db" />
+        <exclude domain="database" path="music_db-wal" />
+        <exclude domain="database" path="music_db-shm" />
+        <exclude domain="database" path="music_db-journal" />
+        <exclude domain="file" path="app_log.txt" />
+    </device-transfer>
+</data-extraction-rules>

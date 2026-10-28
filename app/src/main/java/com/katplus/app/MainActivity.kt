@@ -1,7 +1,6 @@
 package com.katplus.app
 
 import android.os.Bundle
-import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -69,7 +68,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleAuthIntent(intent)
         setContent {
             KatPlusTheme {
                 MainScreen(userSession)
@@ -77,24 +75,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleAuthIntent(intent)
-    }
-
-    private fun handleAuthIntent(intent: Intent?) {
-        val data = intent?.data ?: return
-        if (data.scheme != "katplus-auth") return
-        // VK redirects with token in URL fragment: #access_token=...&expires_in=...&user_id=...
-        val fragment = data.fragment ?: return
-        val params = fragment.split("&").mapNotNull {
-            val parts = it.split("=", limit = 2)
-            if (parts.size == 2) parts[0] to parts[1] else null
-        }.toMap()
-        params["access_token"]?.let { token ->
-            userSession.setTokens(token, params["user_id"])
-        }
-    }
+    // K-03 / K-03b — the `katplus-auth://` deep link handler was REMOVED.
+    //
+    // It took `access_token` straight out of the URL fragment and stored it as
+    // the live session. Three problems, none of them fixable by checking the
+    // URL a bit harder:
+    //   * the activity is exported, and an EXPLICIT intent bypasses
+    //     `intent-filter` matching entirely, so the declared host/path were
+    //     decoration — any installed app could plant a token (session fixation);
+    //   * there was no `state`/nonce, so even the implicit path could not tell
+    //     our redirect from a forged one;
+    //   * nothing in the app ever opened the OAuth page that would produce such
+    //     a redirect (no WebView, no CustomTabs, no ACTION_VIEW anywhere), so the
+    //     handler was unreachable except by a hostile caller. Login lives on
+    //     LoginScreen and posts credentials to oauth.vk.com directly.
+    //
+    // If a browser-based flow is ever added, reintroduce it as: generate a
+    // one-time `state` before opening the page, verify `data.host`/`data.path`
+    // IN CODE, verify the nonce, call `userSession.clear()` before
+    // `setTokens`, and validate the token with `users.get` before persisting it.
 }
 
 /** Bottom-bar destinations; everything else is pushed on top of one of them. */

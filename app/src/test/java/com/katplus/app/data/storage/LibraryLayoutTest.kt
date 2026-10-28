@@ -12,6 +12,19 @@ class LibraryLayoutTest {
         assertEquals("untitled", LibraryLayout.sanitize("   "))
     }
 
+    @Test fun sanitize_replaces_a_name_made_only_of_dots() {
+        // K-43: `File(dir, "..")` is the PARENT directory, and `File(dir, ".")`
+        // is `dir` itself — a playlist named ".." would write outside its own
+        // folder. Slashes never survive the replace above, so dots are the only
+        // way left to spell a path segment.
+        assertEquals("_", LibraryLayout.sanitize(".."))
+        assertEquals("_", LibraryLayout.sanitize("."))
+        assertEquals("_", LibraryLayout.sanitize(" ... "))
+        // A dot-prefixed name is still a normal (hidden) file, not a traversal.
+        assertEquals(".hidden", LibraryLayout.sanitize(".hidden"))
+        assertEquals("..a", LibraryLayout.sanitize("..a"))
+    }
+
     @Test fun fileName_builds_artist_dash_title_dot_ext() {
         assertEquals("Земфира - Искала.mp3", LibraryLayout.fileName("Земфира", "Искала", "mp3"))
     }
