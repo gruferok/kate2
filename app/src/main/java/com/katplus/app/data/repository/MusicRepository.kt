@@ -15,7 +15,18 @@ sealed interface PlaylistResetResult {
 }
 
 interface MusicRepository {
-    suspend fun verifyToken(token: String): Boolean
+    /**
+     * K-05 / FIX-07: validates [token] and returns the id of the account it
+     * belongs to, or `null` when VK rejects it.
+     *
+     * It used to return `Boolean`, which forced the caller to supply a userId of
+     * its own — and the only one it had was the PREVIOUS session's
+     * (`MusicViewModel` passed `userSession.getUserId()`). Pasting account B's
+     * token therefore stored it under account A, `UserSession.setTokens` saw no
+     * account change, and A's exchange-token (the rotator) survived: refresh
+     * could rotate A's session into B's slot.
+     */
+    suspend fun verifyToken(token: String): String?
     suspend fun searchTracks(query: String): List<TrackObject>
     suspend fun getStreamUrl(trackId: String): String
     suspend fun getTrackById(trackId: String): TrackObject?

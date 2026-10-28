@@ -80,9 +80,12 @@ class MainActivity : ComponentActivity() {
     // It took `access_token` straight out of the URL fragment and stored it as
     // the live session. Three problems, none of them fixable by checking the
     // URL a bit harder:
-    //   * the activity is exported, and an EXPLICIT intent bypasses
-    //     `intent-filter` matching entirely, so the declared host/path were
-    //     decoration — any installed app could plant a token (session fixation);
+    //   * the activity is exported, and an intent that names the component
+    //     directly is not matched against `intent-filter` at all, so the declared
+    //     host/path were decoration — any installed app could plant a token
+    //     (session fixation). Platform restrictions on exported components have
+    //     changed between releases (`5_V11` FIX-09), which is a reason to have
+    //     fewer of them, not a reason to keep this one;
     //   * there was no `state`/nonce, so even the implicit path could not tell
     //     our redirect from a forged one;
     //   * nothing in the app ever opened the OAuth page that would produce such

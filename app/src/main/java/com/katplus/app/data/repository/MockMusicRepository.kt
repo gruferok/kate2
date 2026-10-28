@@ -13,7 +13,10 @@ class MockMusicRepository : MusicRepository {
         TrackObject("4", "HLS Test Stream", "Artist D", 300000, "https://example.com/cover4.jpg", "https://demo.unified-streaming.com/k8s/features/stable/hls/index.m3u8")
     )
 
-    override suspend fun verifyToken(token: String): Boolean = true
+    // Any token is "valid" in the mock; the id is what the real client reads
+    // out of `users.get` (K-05: the owner must come from the response, not from
+    // the previous session).
+    override suspend fun verifyToken(token: String): String? = "1"
 
     override suspend fun searchTracks(query: String): List<TrackObject> {
         return mockTracks.filter {

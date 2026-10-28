@@ -289,17 +289,31 @@ class MusicRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun verifyToken(token: String): Boolean {
+    /**
+     * K-05 / FIX-07: `users.get` already tells us WHO the token belongs to; the
+     * old `Boolean` threw that away and the caller fell back to the previous
+     * session's id. Parsing reuses [UsersGetResponse] — the same shape the
+     * library path reads — so no second request and no new model.
+     */
+    override suspend fun verifyToken(token: String): String? {
         return try {
             val response = performNativeRequest(
                 "users.get",
                 emptyMap(),
                 overrideToken = token
-            ) ?: return false
-            val parsed = gson.fromJson(response, VkApiEnvelope::class.java)
-            parsed?.error == null && parsed?.response != null
+            ) ?: return null
+            val envelope = gson.fromJson(response, VkApiEnvelope::class.java)
+            if (envelope?.error != null || envelope?.response == null) return null
+            val owner = gson.fromJson(response, UsersGetResponse::class.java)
+                ?.response?.firstOrNull()?.id?.toString()
+            if (owner.isNullOrBlank()) {
+                appLogger.w(TAG, "verifyToken: users.get answered without an owner id")
+                return null
+            }
+            owner
         } catch (e: Exception) {
-            false
+            appLogger.w(TAG, "verifyToken failed: ${e.message}")
+            null
         }
     }
 

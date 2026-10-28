@@ -93,10 +93,14 @@
             <!-- K-03 / K-03b: the `katplus-auth://` VIEW filter was removed
                  together with the handler in MainActivity. An exported activity
                  that accepts a token from a URL fragment is a session-fixation
-                 primitive: filters are only consulted for IMPLICIT intents, so
-                 `am start -n .../MainActivity -d 'katplus-auth://x/#access_token=…'`
-                 from any app bypassed host/path entirely. Nothing in this build
-                 opens an OAuth page, so the filter had no legitimate caller. -->
+                 primitive: the filter only ever matched IMPLICIT intents, so a
+                 caller that names the component directly
+                 (`am start -n .../MainActivity -d 'katplus-auth://x/#access_token=…'`)
+                 never had host/path enforced against it. The exact set of
+                 platform restrictions around exported components differs by
+                 release (see `5_V11` FIX-09) — the reason the handler is gone is
+                 that nothing in this build opens an OAuth page at all, so it had
+                 no legitimate caller to protect. -->
         </activity>
     </application>
 

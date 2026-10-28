@@ -63,6 +63,25 @@ class StorageMigration @Inject constructor(
     val mp3ConversionStatus: StateFlow<String?> = _mp3ConversionStatus.asStateFlow()
 
     /**
+     * FIX-01 / R1 (reviews `5_V11`, `4_V13`, `2_V14`): one writer per track in
+     * the pool. `portHlsTrack` and `movePoolFile` stage into
+     * `<id>.<ext>.part`, i.e. a DETERMINISTIC name per track, and they are
+     * reachable from two flows that do not share the download claim-lock
+     * (`recacheFromCacheOnce` / `migrateHlsOnce` / the download worker). Two
+     * concurrent writers would truncate each other's `O_TRUNC` stream and the
+     * second `rename` would publish a splice of both. Keyed by trackId, so
+     * different tracks still port in parallel.
+     *
+     * Entries are never removed: the map is bounded by the number of distinct
+     * tracks touched in a session, and a `Mutex` per track is 32 bytes.
+     */
+    private val portLocks =
+        java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
+    private fun portMutex(trackId: String): kotlinx.coroutines.sync.Mutex =
+        portLocks.computeIfAbsent(trackId) { kotlinx.coroutines.sync.Mutex() }
+
+    /**
      * Serialises all writes into the EMO category trees (My Music / Liked /
      * Playlists). [rebuildCategoryLinks] does deleteRecursively + mkdirs while
      * [linkSingleTrackEverywhere] (fired per-download from DownloadManager's own
@@ -147,7 +166,11 @@ class StorageMigration @Inject constructor(
                 // known to be complete. `.part` is filtered out by every scanner
                 // that walks the pool (`exts` lookup), so it is never mistaken
                 // for a finished file.
-                val mp3Part = File(pool, "$trackId.mp3.part")
+                // `.extract.part` (not `.mp3.part`): movePoolFile stages the
+                // same track's `<id>.mp3.part` in the same directory, and the two
+                // passes are not serialised by the port mutex — a shared name
+                // would let one truncate the other's bytes.
+                val mp3Part = File(pool, "$trackId.mp3.extract.part")
                 runCatching { if (mp3Part.exists()) mp3Part.delete() }
                 java.io.RandomAccessFile(m4a, "r").use { src ->
                     src.seek(mdatStart)
@@ -174,6 +197,9 @@ class StorageMigration @Inject constructor(
                         "short mdat read: ${mp3Part.length()} of $payloadLen bytes"
                     )
                 }
+                // Best-effort only — see [syncBestEffort]; the payload length
+                // was already verified above, and that is what gates the publish.
+                syncBestEffort(mp3Part)
                 if (!mp3Part.renameTo(mp3File)) {
                     runCatching { mp3Part.delete() }
                     throw java.io.IOException("could not publish ${mp3Part.name} -> ${mp3File.name}")
@@ -182,12 +208,20 @@ class StorageMigration @Inject constructor(
                 // K-07: this used to swallow every failure and delete the source
                 // anyway, leaving a row that pointed at a file we then deleted.
                 // A failed update must abort the conversion, not the file.
+                // B3 / R4 / FIX-03: `true` must mean "the row now points at the
+                // new file", not "no exception was thrown". The previous shape
+                // returned `true` when `entity == null` — and the code then went
+                // on to `m4a.delete()`. That is reachable: `trackId` is the
+                // SANITISED file name (`local_<uuid>.m4a` for a `local:<uuid>`
+                // row), so an imported track whose payload looks like MP3 would
+                // have its only copy deleted while the row keeps pointing at it.
                 val reassigned = runCatching {
                     val entity = trackDao.getTrackById(trackId)
-                    if (entity != null && entity.localFilePath == m4a.absolutePath) {
-                        trackDao.updateTrack(entity.copy(localFilePath = mp3File.absolutePath))
+                    val promoted = entity != null && entity.localFilePath == m4a.absolutePath
+                    if (promoted) {
+                        trackDao.updateTrack(entity!!.copy(localFilePath = mp3File.absolutePath))
                     }
-                    true
+                    promoted
                 }.getOrElse { e ->
                     appLogger.w(TAG, "rescueMislabeledMp3Once: ${m4a.name} Room update failed: ${e.message}")
                     false
@@ -199,7 +233,12 @@ class StorageMigration @Inject constructor(
                 // `mp3File` may have replaced an already-good MP3, and the row
                 // still points at the `.m4a`, which this run must not touch.
                 if (!reassigned) {
-                    throw java.io.IOException("room update failed for $trackId")
+                    appLogger.w(
+                        TAG,
+                        "rescueMislabeledMp3Once: ${m4a.name} has no row pointing at it " +
+                            "(or the row moved) — keeping both files"
+                    )
+                    throw java.io.IOException("no row points at ${m4a.name}")
                 }
                 m4a.delete()
                 converted++
@@ -237,14 +276,89 @@ class StorageMigration @Inject constructor(
                 }
                 if (type == "mdat") {
                     val payloadStart = pos + headerLen
-                    val payloadEnd = pos + boxSize
-                    return Pair(payloadStart, payloadEnd.coerceAtMost(fileSize))
+                    val declaredEnd = pos + boxSize
+                    // FIX-02 (review `5_V11`): clamping the declared end to
+                    // `fileSize` made a TRUNCATED file look complete — the
+                    // extraction then copied the surviving prefix, `length()`
+                    // matched the (clamped) payload length, and the caller
+                    // deleted the source. A box that claims more bytes than the
+                    // file holds is a damaged file: report "no mdat" so the
+                    // caller skips it and keeps everything.
+                    if (declaredEnd > fileSize) {
+                        appLogger.w(
+                            TAG,
+                            "locateMdat: ${file.name} mdat truncated " +
+                                "(declared end $declaredEnd, file $fileSize)"
+                        )
+                        return null
+                    }
+                    return Pair(payloadStart, declaredEnd)
                 }
                 pos += boxSize
                 if (boxSize <= 0) break
             }
         }
         return null
+    }
+
+    /**
+     * R3 (`4_V13`) / FIX-01 (`5_V11`) — BEST-EFFORT durability barrier.
+     *
+     * "Write, rename, done" is not atomic on flash: the rename can reach the
+     * directory before the data reaches the device, and a power loss then leaves
+     * a published file with the right NAME and the wrong LENGTH that every
+     * `length() > 0` check in this codebase accepts.
+     *
+     * DECISION, recorded here and in `1_V14` §7 (not hidden in a comment that
+     * promises more than the code does): **a failed fsync does not abort the
+     * publish**. Android's emulated `/sdcard` is a FUSE mount and can reject
+     * `fsync` depending on volume and driver; making the call fatal would turn
+     * "durability is best effort" into "caching does not work on this device",
+     * which is worse than the defect. What actually gates a publish is the
+     * content check around it (every segment concatenated, payload length
+     * matched, `validatePlayable` at the end) — fsync only narrows the
+     * power-loss window. A rejection is logged so device test `#18` can show
+     * which volumes reject it.
+     */
+    private fun syncBestEffort(f: File): Boolean =
+        runCatching { java.io.RandomAccessFile(f, "rw").use { it.fd.sync() } }
+            .onFailure { appLogger.w(TAG, "fsync not available for ${f.name}: ${it.message}") }
+            .isSuccess
+
+    /**
+     * R2 / rule 34: delete `*.part` / `*.swap` scratch files older than
+     * [TEMP_MAX_AGE_MS] from every directory this class stages into — the audio
+     * pool, `.staging`, and the home category folders (where
+     * [placeDownloadedTrack] stages `candidate.part`).
+     *
+     * Age, not existence, is the criterion: a live port writes its `.part` for
+     * seconds, so anything older than six hours cannot belong to a running
+     * operation — and because writers are also serialised per track by
+     * [portMutex], the sweeper can never race a writer of the same track even in
+     * the pathological "port hung for six hours" case (the mutex is not held by
+     * the sweeper, so the worst outcome is a failed rename and a clean abort).
+     */
+    private fun sweepStaleTempFiles() {
+        val cutoff = System.currentTimeMillis() - TEMP_MAX_AGE_MS
+        var swept = 0
+        val dirs = buildList {
+            add(esm.audioPoolDir)
+            add(esm.stagingDir)
+            add(esm.myMusicDir)
+            add(esm.likedDir)
+            add(esm.playlistsDir)
+            addAll(esm.playlistsDir.listFiles()?.filter { it.isDirectory }.orEmpty())
+        }
+        dirs.forEach { dir ->
+            dir.listFiles().orEmpty().forEach { f ->
+                val isTemp = f.name.endsWith(".part", ignoreCase = true) ||
+                    f.name.endsWith(".swap", ignoreCase = true)
+                if (isTemp && f.isFile && f.lastModified() in 1..cutoff) {
+                    if (runCatching { f.delete() }.getOrDefault(false)) swept++
+                }
+            }
+        }
+        if (swept > 0) appLogger.i(TAG, "sweepStaleTempFiles: removed $swept stale temp file(s)")
     }
 
     /**
@@ -264,9 +378,15 @@ class StorageMigration @Inject constructor(
      */
     suspend fun reconcileCacheWithDisk() = withContext(Dispatchers.IO) {
         if (!esm.hasPermission()) return@withContext
+        // R2 (`4_V13`) / 3.1 (`2_V14`) / rule 34: every temporary file this
+        // class creates (`*.part`, `*.swap`) is owned by THIS sweeper. Run it on
+        // the cold-start pass: a killed port otherwise leaves 3–9 MB per track
+        // invisible to the UI and to every scanner (they filter temp files out
+        // by design), which is exactly the state that makes K-06 worse.
+        sweepStaleTempFiles()
         val pool = esm.audioPoolDir
         if (!pool.exists()) return@withContext
-        val exts = listOf("m4a", "mp3", "ts", "m4b", "ogg", "flac", "wav")
+        val exts = AUDIO_EXTS
         val cached = trackDao.getCachedTracksSync()
         var fixed = 0
         var dropped = 0
@@ -341,12 +461,25 @@ class StorageMigration @Inject constructor(
             if (row.isCached && !current.isNullOrBlank() &&
                 !current.startsWith("http") && !current.startsWith("cache://")
             ) {
-                val currentFile = File(current)
-                if (currentFile.exists() && currentFile.length() > 0) {
-                    val currentRank = exts.indexOf(currentFile.extension.lowercase())
-                    val candidateRank = exts.indexOf(f.extension.lowercase())
+                // 3_V12 п.1: `localFilePath` in this tree really does carry a
+                // `file://` prefix in places (four writers strip it with
+                // `removePrefix("file://")` before touching the path). Without
+                // normalising here `File("file:///…")` never exists, the guard
+                // below is skipped, and the row can be downgraded to a leftover
+                // `.ts` — exactly the K-06 case this block exists to prevent.
+                val currentFile = File(current.removePrefix("file://"))
+                if (currentFile.exists() && currentFile.length() >= MIN_BYTES) {
+                    val currentRank = AUDIO_EXTS.indexOf(currentFile.extension.lowercase())
+                    val candidateRank = AUDIO_EXTS.indexOf(f.extension.lowercase())
                     val currentIsBetter = currentRank < 0 || (candidateRank >= 0 && currentRank <= candidateRank)
-                    if (currentIsBetter) continue
+                    if (currentIsBetter) {
+                        // R5: a good RANK is not a good FILE. Before we refuse
+                        // to heal the row, make sure the file we are protecting
+                        // is playable at all; a truncated `.m4a` (rank 0) would
+                        // otherwise be protected forever against a re-linked
+                        // `.ts` (rank 2).
+                        if (validatePlayable(currentFile)) continue
+                    }
                 }
             }
             trackDao.updateTrack(row.copy(isCached = true, localFilePath = f.absolutePath))
@@ -671,7 +804,7 @@ class StorageMigration @Inject constructor(
             // Fall back to the numbered pool file if the row points at http.
             val poolFile = onDisk ?: run {
                 val safeId = t.id.replace('/', '_').replace(':', '_')
-                listOf("m4a", "mp3", "ts", "m4b", "ogg", "flac", "wav")
+                AUDIO_EXTS
                     .map { File(esm.audioPoolDir, "$safeId.$it") }.firstOrNull { it.exists() }
             }
             if (poolFile == null || !validatePlayable(poolFile)) {
@@ -760,9 +893,18 @@ class StorageMigration @Inject constructor(
                 // says isCached=0, but the pool file outlives the flag (and the
                 // heal above deliberately keeps such files). Porting rewrote it
                 // in place; re-linking the row is what the caller wants anyway.
-                val live = audioPoolProbe(t.id)
+                val live = audioPoolProbe(t.id, requirePlayable = true)
                 if (live != null) {
-                    runCatching { trackDao.updateTrack(t.copy(localFilePath = live.absolutePath, isCached = true)) }
+                    // R5/FIX-06: re-linking is only a fix if the file is actually
+                    // playable — `requirePlayable` above settles that. R6/3.4:
+                    // also re-create the category links, otherwise the track is
+                    // "cached" but missing from Моя музыка/Избранное/плейлисты
+                    // until the next full rebuild.
+                    runCatching {
+                        val relinked = t.copy(localFilePath = live.absolutePath, isCached = true)
+                        trackDao.updateTrack(relinked)
+                        linkSingleTrackEverywhere(relinked)
+                    }
                     skipped++
                     continue
                 }
@@ -884,15 +1026,29 @@ class StorageMigration @Inject constructor(
             while (candidate.exists() && candidate.absolutePath != track.localFilePath?.removePrefix("file://")) {
                 candidate = File(homeDir, "$base ($n).$ext"); n++
             }
-            runCatching { if (candidate.exists()) candidate.delete() }
+            // B2 (`2_V14`): `candidate` can be this track's OWN current home
+            // file (the loop above stops exactly on that condition), and the
+            // old code deleted it before knowing whether the replacement would
+            // land — a kill or a full disk then left the track with no file at
+            // all. rename(2) replaces the destination atomically, so there is
+            // nothing to delete first; the copy fallback stages into
+            // `candidate.part` and publishes it with a rename.
             if (!stagedFile.renameTo(candidate)) {
-                // Keep the staged bytes unless the copy really completed: a
-                // swallowed mid-copy failure (disk full) used to delete the
-                // staged file anyway and leave a truncated candidate that the
-                // size check below accepted — after which the MP3 converter
-                // deleted the original. A partial candidate is ours; drop it.
-                val copied = runCatching { stagedFile.copyTo(candidate, overwrite = true) }.isSuccess
-                if (copied) runCatching { stagedFile.delete() } else runCatching { candidate.delete() }
+                val candidatePart = File(candidate.parentFile, "${candidate.name}.part")
+                runCatching { if (candidatePart.exists()) candidatePart.delete() }
+                val copied = runCatching {
+                    stagedFile.copyTo(candidatePart, overwrite = true)
+                    syncBestEffort(candidatePart)
+                    candidatePart.renameTo(candidate)
+                }.getOrDefault(false)
+                if (copied) {
+                    runCatching { stagedFile.delete() }
+                } else {
+                    runCatching { candidatePart.delete() }
+                    if (candidate.absolutePath != track.localFilePath?.removePrefix("file://")) {
+                        runCatching { candidate.delete() }
+                    }
+                }
             }
             candidate
         }
@@ -906,16 +1062,30 @@ class StorageMigration @Inject constructor(
     }
 
     /**
-     * K-06: the single answer to "is there a playable file for this track in the
-     * pool right now?". Order matches [reconcileCacheWithDisk]'s probe — `m4a`
-     * beats `ts`, because a remuxed copy is the same audio in a container every
-     * player understands, while a leftover `.ts` is what a killed port leaves.
-     * `.part` files are deliberately NOT considered: by definition unfinished.
+     * K-06 / B1 / FIX-06: the single answer to "is there a usable file for this
+     * track in the pool right now?".
+     *
+     * Two thresholds used to disagree with everything else in the app: this
+     * probe said "live" for ANY non-empty file (one byte passed), playback
+     * refuses anything under 16 KB, and [validatePlayable] — the only check that
+     * looks inside the container — wants [MIN_BYTES] (64 KB) and a real
+     * duration. A one-byte `.ts` left by an older build therefore counted as a
+     * finished download: the download path copied it into `.staging` instead of
+     * re-porting the fresh segments, `placeDownloadedTrack` rejected it, and the
+     * track could never be downloaded again (5 retries, then FAILED, forever).
+     *
+     * Now: the size floor is the same [MIN_BYTES] the rest of the file uses, and
+     * callers that are about to CLAIM "cached" pass [requirePlayable] to also
+     * run [validatePlayable]. `.part`/`.swap` are never considered — they are
+     * unfinished by definition.
      */
-    private fun audioPoolProbe(trackId: String): File? =
-        listOf("m4a", "mp3", "ts", "m4b", "ogg", "flac", "wav")
+    private fun audioPoolProbe(trackId: String, requirePlayable: Boolean = false): File? =
+        AUDIO_EXTS
             .map { esm.audioFile(trackId, it) }
-            .firstOrNull { it.exists() && it.length() > 0 }
+            .firstOrNull {
+                it.exists() && it.length() >= MIN_BYTES &&
+                    (!requirePlayable || validatePlayable(it))
+            }
 
     /**
      * Produce a single decodable file for [trackId] at [dest] (a staging path).
@@ -936,7 +1106,15 @@ class StorageMigration @Inject constructor(
         // portHlsTrack, which writes into the pool — i.e. over the very file
         // that is playing — even though this function's contract is "produce a
         // staged file, never clobber a live home file".
-        val live = audioPoolProbe(trackId)
+        //
+        // B1 (review 2_V14): the pool shortcut is only sound for the CACHE-ONLY
+        // path. On the download path (`cacheOnly == false`) the caller has just
+        // fetched fresh segments, and preferring whatever sits in the pool turns
+        // one bad file into a self-perpetuating failure: the staged copy fails
+        // `validatePlayable`, the track is retried 5 times and never recovers,
+        // because the poison file is what keeps being copied. Re-port instead —
+        // publication is atomic now, so a re-port cannot hurt the live file.
+        val live = if (cacheOnly) audioPoolProbe(trackId, requirePlayable = true) else null
         val source = live ?: (
             portHlsTrack(trackId, manifestUrl, MusicCacheManager.getCache(context), cacheOnly)
                 ?: return@withContext false
@@ -946,6 +1124,7 @@ class StorageMigration @Inject constructor(
             val tmp = File(dest.parentFile, "${dest.name}.part")
             runCatching { if (tmp.exists()) tmp.delete() }
             source.copyTo(tmp, overwrite = true)
+            syncBestEffort(tmp)
             if (!tmp.renameTo(dest)) {
                 runCatching { tmp.delete() }
                 appLogger.w(TAG, "portHlsToFile: $trackId could not publish ${tmp.name} -> ${dest.name}")
@@ -1152,6 +1331,13 @@ class StorageMigration @Inject constructor(
     private suspend fun movePoolFile(
         trackId: String,
         currentLocalPath: String?
+    ): File? = portMutex(trackId).withLock {
+        movePoolFileLocked(trackId, currentLocalPath)
+    }
+
+    private suspend fun movePoolFileLocked(
+        trackId: String,
+        currentLocalPath: String?
     ): File? = withContext(Dispatchers.IO) {
         // CASE A: the row already points to a file on disk (legacy progressive
         // download path or a previous migration). Move/copy it into the pool.
@@ -1168,7 +1354,21 @@ class StorageMigration @Inject constructor(
                 val ext = source.extension.ifBlank { "mp3" }
                 val dest = esm.audioFile(trackId, ext)
                 if (!dest.exists()) {
-                    source.copyTo(dest, overwrite = true)
+                    // K-06 class: `copyTo(dest)` writes the FINAL name; a full
+                    // disk or a kill leaves a partial `<id>.<ext>` that every
+                    // length check accepts. Stage and publish by rename.
+                    val destPart = File(dest.parentFile, "${dest.name}.part")
+                    runCatching { if (destPart.exists()) destPart.delete() }
+                    val copied = runCatching {
+                        source.copyTo(destPart, overwrite = true)
+                        syncBestEffort(destPart)
+                        destPart.length() == source.length() && destPart.renameTo(dest)
+                    }.getOrDefault(false)
+                    if (!copied) {
+                        runCatching { destPart.delete() }
+                        appLogger.w(TAG, "movePoolFile: copy failed for $trackId — source left in place")
+                        return@withContext null
+                    }
                 }
                 return@withContext dest
             }
@@ -1194,19 +1394,31 @@ class StorageMigration @Inject constructor(
             return@withContext dest
         }
         runCatching { dest.parentFile?.mkdirs() }
+        // B2 (review 2_V14): this branch used to open `dest` — the FINAL pool
+        // path — for writing. `<id>.mp3` is a live file for a row that already
+        // says isCached=1, so O_TRUNC emptied it before the first span was read,
+        // and the catch deleted it as well. Same anti-pattern as K-06, one
+        // screen below the code that fixes it: stitch into `.part`, fsync, then
+        // rename over the final name.
+        val destPart = File(dest.parentFile, "${dest.name}.part")
+        runCatching { if (destPart.exists()) destPart.delete() }
         try {
-            dest.outputStream().use { out ->
+            java.io.FileOutputStream(destPart).use { fos ->
+                val out = java.io.BufferedOutputStream(fos, 64 * 1024)
                 for (span in spans) {
                     val file = span.file ?: continue
                     file.inputStream().use { it.copyTo(out) }
                 }
+                out.flush()
             }
+            syncBestEffort(destPart)
+            if (!destPart.renameTo(dest)) error("could not publish ${destPart.name}")
             // Drop bytes from SimpleCache now that they've moved to EMO.
             spans.forEach { runCatching { cache.removeSpan(it) } }
             dest
         } catch (e: Exception) {
             appLogger.w(TAG, "movePoolFile: write failed for $trackId", e)
-            runCatching { dest.delete() }
+            runCatching { destPart.delete() }
             null
         }
     }
@@ -1233,7 +1445,7 @@ class StorageMigration @Inject constructor(
                 ?.takeIf { it.isNotBlank() && !it.startsWith("http") && !it.startsWith("cache://") }
                 ?.let { add(File(it.removePrefix("file://"))) }
             val safeId = track.id.replace('/', '_').replace(':', '_').replace('\\', '_')
-            listOf("m4a", "mp3", "ts", "m4b", "ogg", "flac", "wav")
+            AUDIO_EXTS
                 .forEach { add(File(esm.audioPoolDir, "$safeId.$it")) }
         }
         val source = candidates.firstOrNull { it.exists() && it.length() > 0 && !isSymlink(it) }
@@ -1243,8 +1455,26 @@ class StorageMigration @Inject constructor(
         } else if (source.renameTo(home)) {
             home
         } else {
-            runCatching { source.copyTo(home, overwrite = true) }
-            if (home.exists() && home.length() > 0) { runCatching { source.delete() }; home } else null
+            // K-06 class: copy into the FINAL home name and then delete the
+            // source. A short copy left a truncated home and the `length() > 0`
+            // check below accepted it — after which the source was deleted and
+            // the bytes existed nowhere in full. Stage, verify the length, then
+            // publish with a rename; the source is only removed after that.
+            val homePart = File(home.parentFile, "${home.name}.part")
+            runCatching { if (homePart.exists()) homePart.delete() }
+            val copied = runCatching {
+                source.copyTo(homePart, overwrite = true)
+                syncBestEffort(homePart)
+                homePart.length() == source.length() && homePart.renameTo(home)
+            }.getOrDefault(false)
+            if (copied) {
+                runCatching { source.delete() }
+                home
+            } else {
+                runCatching { homePart.delete() }
+                appLogger.w(TAG, "ensureRealFileAtHome: copy failed for ${track.id} — source kept")
+                null
+            }
         }
     }
 
@@ -1349,7 +1579,7 @@ class StorageMigration @Inject constructor(
                 // that live file before it knows the port outcome. Probe the
                 // on-disk convention first (mirrors reconcileCacheWithDisk) and
                 // re-link instead of porting over a working file.
-                val onDisk = listOf("m4a", "ts", "mp3", "m4b", "ogg", "flac", "wav")
+                val onDisk = AUDIO_EXTS
                     .map { esm.audioFile(t.id, it) }
                     .firstOrNull { it.exists() && it.length() > 0 }
                 if (onDisk != null) {
@@ -1430,7 +1660,7 @@ class StorageMigration @Inject constructor(
         // would otherwise open <id>.ts and truncate that live file before it
         // knows the port outcome. Re-port-over-a-live-file is the recurring
         // data-loss window; never reach portHlsTrack while a file exists.
-        val onDisk = listOf("m4a", "ts", "mp3", "m4b", "ogg", "flac", "wav")
+        val onDisk = AUDIO_EXTS
             .map { esm.audioFile(track.id, it) }
             .firstOrNull { it.exists() && it.length() > 0 }
         if (onDisk != null) {
@@ -1503,7 +1733,12 @@ class StorageMigration @Inject constructor(
      * `_audio/<trackId>.ts`. Returns the file on success, or null if the
      * manifest isn't cached or no segments are.
      */
-    private suspend fun portHlsTrack(trackId: String, manifestUrl: String, cache: androidx.media3.datasource.cache.Cache, cacheOnly: Boolean = false): File? = withContext(Dispatchers.IO) {
+    private suspend fun portHlsTrack(trackId: String, manifestUrl: String, cache: androidx.media3.datasource.cache.Cache, cacheOnly: Boolean = false): File? =
+        portMutex(trackId).withLock {
+            portHlsTrackLocked(trackId, manifestUrl, cache, cacheOnly)
+        }
+
+    private suspend fun portHlsTrackLocked(trackId: String, manifestUrl: String, cache: androidx.media3.datasource.cache.Cache, cacheOnly: Boolean): File? = withContext(Dispatchers.IO) {
         val resolved = resolveMediaPlaylist(cache, manifestUrl, depth = 0) ?: return@withContext null
         val (mediaUrl, manifestText) = resolved
         val baseUri = java.net.URI(mediaUrl)
@@ -1644,11 +1879,10 @@ class StorageMigration @Inject constructor(
                     out.write(bytes)
                 }
                 out.flush()
-                // Flush to storage before publishing: a rename that hits the
-                // directory before the data hits the device leaves a published
-                // file of length 0 that every length-based check accepts.
-                runCatching { fos.fd.sync() }
             }
+            // R3 (`4_V13`): flush to storage before publishing — best effort,
+            // see [syncBestEffort] for why a rejection is logged and not fatal.
+            syncBestEffort(tsPart)
         } catch (e: Exception) {
             runCatching { tsPart.delete() }
             appLogger.w(TAG, "portHlsTrack: $trackId write failed: ${e.message}")
@@ -1676,6 +1910,7 @@ class StorageMigration @Inject constructor(
         val m4aPart = File(m4aDest.parentFile, "${m4aDest.name}.part")
         runCatching { if (m4aPart.exists()) m4aPart.delete() }
         val remuxed = remuxTsToM4a(tsDest, m4aPart) && m4aPart.length() > 0L
+        if (remuxed) syncBestEffort(m4aPart)
         if (remuxed && m4aPart.renameTo(m4aDest)) {
             runCatching { tsDest.delete() }
             return@withContext m4aDest
@@ -1708,6 +1943,7 @@ class StorageMigration @Inject constructor(
      *    sees raw AAC frames which is what MP4 wants.
      */
     private fun remuxTsToM4a(tsFile: File, outFile: File): Boolean {
+        var wroteAllSamples = false
         var ok = false
         val extractor = android.media.MediaExtractor()
         var muxer: android.media.MediaMuxer? = null
@@ -1821,13 +2057,19 @@ class StorageMigration @Inject constructor(
                 muxer.writeSampleData(muxerTrack, buffer, info)
                 extractor.advance()
             }
-            ok = true
+            wroteAllSamples = true
         } catch (e: Exception) {
             appLogger.w(TAG, "remuxTsToM4a failed for ${tsFile.name}: ${e.message}")
         } finally {
-            try { muxer?.stop() } catch (_: Throwable) {}
-            try { muxer?.release() } catch (_: Throwable) {}
-            try { extractor.release() } catch (_: Throwable) {}
+            // FIX-04 (`5_V11`): success means "the muxer FINISHED the file", and
+            // `stop()` is where MediaMuxer writes the moov box. The old code set
+            // `ok = true` before `stop()` and swallowed its exception, so a
+            // half-finalised MP4 (right name, no moov, `length() > 0`) could
+            // replace a good `.m4a` and then have the `.ts` fallback deleted.
+            // A throwing `stop()` now means "the remux did not complete".
+            ok = wroteAllSamples && runCatching { muxer?.stop(); true }.getOrDefault(false)
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
         }
         if (!ok) {
             runCatching { if (outFile.exists()) outFile.delete() }
@@ -2082,5 +2324,21 @@ class StorageMigration @Inject constructor(
         // existing devices re-run it.
         const val KEY_NAMED_RECACHE_DONE = "named_recache_v1_done"
         const val MIN_BYTES = 64 * 1024L
+
+        /**
+         * R6/FIX-06: THE audio-pool extension list, best container first. There
+         * used to be six copies of it in this file with two different orders
+         * (`.mp3` before `.ts` here, `.ts` before `.mp3` there), so "the pool
+         * probe" meant two different things depending on the caller. Every
+         * probe, resolver and rank now reads this one list.
+         *
+         * `m4a` first: a remuxed copy is the same audio in a container every
+         * player understands, while a leftover `.ts` is what a killed port
+         * leaves behind.
+         */
+        val AUDIO_EXTS = listOf("m4a", "mp3", "ts", "m4b", "ogg", "flac", "wav")
+
+        /** Temp files (`*.part`, `*.swap`) older than this are swept at startup. */
+        const val TEMP_MAX_AGE_MS = 6L * 60L * 60L * 1000L
     }
 }

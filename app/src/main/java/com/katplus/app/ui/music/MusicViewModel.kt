@@ -614,11 +614,16 @@ class MusicViewModel @Inject constructor(
         viewModelScope.launch {
             _tokenVerificationResult.value = TokenVerificationResult.Loading
             try {
-                val isValid = repository.verifyToken(token)
-                if (isValid) {
+                val ownerId = repository.verifyToken(token)
+                if (ownerId != null) {
                     // Persist only after VK confirms the token works — a failed
                     // verify must NOT overwrite a previously valid session.
-                    userSession.setTokens(accessToken = token, userId = userSession.getUserId())
+                    // K-05 / FIX-07: the userId comes from the VERIFIED response,
+                    // not from `userSession.getUserId()`. The old code handed
+                    // `setTokens` the previous session's id, so a pasted token
+                    // for another account was recorded as "same account" and the
+                    // previous rotator survived.
+                    userSession.setTokens(accessToken = token, userId = ownerId)
                     _tokenVerificationResult.value = TokenVerificationResult.Success
                 } else {
                     _tokenVerificationResult.value = TokenVerificationResult.Failure("Токен недействителен")

@@ -206,6 +206,13 @@ class Mp3Transcoder @Inject constructor(
                 }
             }
 
+            // R3 (`4_V13`): flush the staged file to storage before the rename.
+            // Best effort by decision (see `StorageMigration.syncBestEffort` and
+            // `1_V14` §7): a FUSE volume can reject fsync, and making that fatal
+            // would disable conversion entirely. The publish is gated by
+            // MIN_OUTPUT_BYTES above and by the caller's validatePlayable.
+            runCatching { RandomAccessFile(part, "rw").use { it.fd.sync() } }
+                .onFailure { appLogger.w(TAG, "transcode: ${source.name} fsync unavailable: ${it.message}") }
             if (part.length() < MIN_OUTPUT_BYTES) {
                 appLogger.w(TAG, "transcode: ${source.name} produced only ${part.length()}B — discarding")
                 runCatching { part.delete() }
@@ -222,8 +229,11 @@ class Mp3Transcoder @Inject constructor(
                 // swap it in. `dest` is untouched until the swap succeeds.
                 val swap = File(dest.parentFile, "${dest.name}.swap")
                 runCatching { if (swap.exists()) swap.delete() }
-                val prepared = runCatching { part.copyTo(swap, overwrite = true); true }
-                    .getOrDefault(false)
+                val prepared = runCatching {
+                    part.copyTo(swap, overwrite = true)
+                    RandomAccessFile(swap, "rw").use { it.fd.sync() }
+                    true
+                }.getOrDefault(false)
                 if (!prepared || !swap.renameTo(dest)) {
                     runCatching { swap.delete() }
                     runCatching { part.delete() }
