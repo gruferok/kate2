@@ -72,6 +72,13 @@ def main(path):
     sd_digests, o = lp(signed_data, 0)
     certs_blob, o = lp(signed_data, o)
     _, o = lp(signed_data, o)  # additional attributes
+    # Три поля выше описаны схемой v2; если курсор не дошёл до конца
+    # signed_data, в блоке есть ещё байты, которых схема не описывает.
+    # На поставляемом APK это 4 нулевых байта (804 -> 808): для нас это
+    # повод сказать об этом вслух, а не молча проглотить (V10 §2).
+    if o != len(signed_data):
+        print("ВНИМАНИЕ: signed_data = %d Б, три поля кончаются на %d, хвост %d Б: %s"
+              % (len(signed_data), o, len(signed_data) - o, signed_data[o:].hex()))
 
     expected = {}
     p = 0
