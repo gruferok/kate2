@@ -177,25 +177,34 @@ jobs:
           sdkmanager --install "ndk;30.0.14904198"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
 
+      # cgo needs jni.h even to type-check the package, and jni.h lives in the JDK
+      # (that is why this job installs one). It is exported in the shell rather than via
+      # a workflow-level `env:` — setup-java publishes JAVA_HOME through $GITHUB_ENV, and
+      # that is not visible to `${{ env.* }}` expressions.
       - name: go vet
         working-directory: native/vk_tls_spoof
         run: |
+          set -euo pipefail
+          export CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
           go vet ./...
           gofmt -l . | tee /tmp/fmt.txt
           test ! -s /tmp/fmt.txt || { echo "::error::gofmt reports unformatted files"; exit 1; }
 
-      # Unit tests need jni.h, which ships with the JDK, so cgo can compile the package.
       - name: go test
         working-directory: native/vk_tls_spoof
-        env:
-          CGO_CFLAGS: -I${{ env.JAVA_HOME }}/include -I${{ env.JAVA_HOME }}/include/linux
-        run: go test -v ./...
+        run: |
+          set -euo pipefail
+          export CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
+          go test -v ./...
 
       # The real deliverable: the .so for every ABI the APK ships.
       - name: Build libvk_tls_spoof.so (arm64-v8a, armeabi-v7a, x86_64)
         run: |
           set -euo pipefail
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.14904198"
+          # jni.h for the Android build comes from the NDK sysroot, not the JDK.
+          test -f "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/jni.h" \
+            || { echo "::error::jni.h missing from the NDK sysroot"; exit 1; }
           OUT_DIR="$RUNNER_TEMP/jniLibs" ./native/vk_tls_spoof/compile_all.sh
 
       - name: Check exported symbols and build info
