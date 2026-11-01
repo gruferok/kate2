@@ -49,19 +49,13 @@
 | **K-36b** (Google check-in) | Неофициальный `android.clients.google.com/checkin` + `c2dm/register3` ради FCM-квитанции (`VkAuthRefreshClient.kt:29-31,311-396`), тракт есть в dex | Medium / **A** наличие · **C** последствия | М+К |
 | **K-41** (debuggable) | `debuggable=true` в поставляемом APK (`versionCode=1`, `versionName=1.0`); `run-as`/JDWP открывают `app_settings.xml` (bootstrap-JSON с кредами) и `user_session.xml`; release-тип создан ровно ради этого флага | Medium / **A** | М |
 
-### P1 — целостность и безопасность (12)
+### P1 — целостность и безопасность (5)
 
 | K | Пункт | sev / conf |
 |---|---|---|
 | K-04 | `access_token`/`sig` в query-строке | High / A |
 | K-05 | `setTokens` не чистит `exchange_token`/`userId` (усиливает `K-03b`) | High / A |
-| K-08 | Шаг 4 `migrateToNamedLayoutOnce` сносит пул по строкам БД | High / B |
-| K-09a | `movePoolFile`: нет проверки непрерывности, `removeSpan` до валидации | High / B |
-| K-09b | `readCacheKeyBytes`: усечённый сегмент не-null | Medium / B |
-| K-10 | `convertLibraryToMp3Once`: флаг при `failed == 0` | High / A |
 | K-11 | 23 МБ рабочего uTLS-спуфера без единого вызова = **51 % APK** | High / A |
-| K-12 | `hasPermission()` = true на API < 30 | High / A |
-| K-13 | Токены/секреты в логах (upload-путь) | High / A |
 | K-26 | PIN: PBKDF2-HMAC-SHA256 × 100 000, 10⁶ вариантов ⇒ **GPU ≈ 25 с, CPU ≈ 30–60 мин** | High / B |
 | K-30 | Room без `exportSchema`/схем | Medium / A |
 | **K-44** | `playback_state.xml` (очередь + позиция = история прослушивания) не исключался из backup; **внесено** в оба документа, списки 12/12/12 (`1_V14` §3) | Medium / A |
@@ -96,6 +90,26 @@ K-29 · K-31 · K-32 · K-33 · K-34 · K-37 (Low/A) · K-39 (Low/A) · K-40 (Lo
 (Low / A факт + C утечка) · мёртвый код (`NativeVkClient` + `.so`, воркеры, `AUDIO_CACHE_DIR`) ·
 **K-43** (`sanitize("..") == ".."` → `playlistDir` даёт корень `EMO`; имя приходит с сервера,
 `MusicRepositoryImpl.kt:1587`; Low / A механизм · C достижимость; фикс — одна строка в `sanitize`)
+
+### Закрыто в `V17` (7 записей + 1 новая)
+
+`K-08`, `K-10` (`e035d61`) · `K-12`, `K-09a`, `K-09b`, `K-13`, `K-50` (`b97798e`). Детали — `1_V17.md`.
+
+* **`K-08`** — правило удаления в пуле: файл удаляется только если его байты доказуемо есть в новом
+  дереве (тот же track id + то же расширение + та же длина); «строка всё ещё указывает в пул» и
+  «размер/расширение расходятся» — файл остаётся. Чистый модуль `PoolSweep` + 10 тестов.
+* **`K-10`** — `MAX_ATTEMPTS=3` на трек, счётчики в prefs `mp3_convert_v1_failures`, флаг «done»
+  только при `failed == 0 || canClaimDone(...)`. Чистый модуль `Mp3Retry` + 10 тестов.
+* **`K-12`** — `hasPermission()` больше не возвращает `true` на API < 30 без гранта; добавлен
+  runtime-запрос (`StorageAccess` + `rememberStorageAccessRequester`), манифест получил
+  `requestLegacyExternalStorage="true"` для Android 10.
+* **`K-09a`/`K-09b`** — склейка спанов кэша только при непрерывности от 0, наличии файлов и полной
+  длине; `removeSpan` перенесён за проверку опубликованного файла (`CacheStitch` + 12 тестов).
+* **`K-13`** — единый `LogRedaction` применяется при записи (`AppLogger`, включая стектрейсы) и при
+  отправке; `error_description` — через `redactDescription()`. 15 тестов.
+* **`K-50`** (новая запись того же класса, что `K-09`) — `CacheRecovery` и `DownloadManager` считали
+  `sumOf { it.length }` доказательством полноты → ряд с дырой помечался `isCached` навсегда. Оба
+  места переведены на `CacheStitch`.
 
 ### Закрыто окончательно (16)
 
@@ -286,7 +300,7 @@ P0 — приоритет, не частота.
 | `K-24` | **не внесено — владелец** | реальный keystore (смена подписи ломает `adb install -r`) |
 | `K-25` | **не внесено — владелец** | Authenticode для `EMO.exe` |
 | `K-36` / `K-36b` | **не внесено — решение владельца** | имперсонация Kate Mobile, Google check-in |
-| `K-08`, `K-04`, `K-09a/b`, `K-10`…`K-13`, `K-26`, `K-30`, `K-38`, P2–P3 | **открыто, следующая порция** | `K-08` — первым: единственное оставшееся место, где код сносит пул по строкам БД |
+| `K-04`, `K-05`, `K-11`, `K-26`, `K-30`, `K-38`, P2–P3 | **открыто**; `K-08`, `K-09a/b`, `K-10`, `K-12`, `K-13` закрыты (`V17`, `e035d61`/`b97798e`) | следующая порция — `K-04` (токен в query) и `K-05` (`setTokens`) |
 
 **Тест-план:** `#13–#19` по-прежнему не выполнены (нет SDK/устройства). Новых номеров не потребовалось:
 приёмку нового `data_extraction_rules.xml` на API 30 и API 34 уже покрывает `#16` — важно, что теперь у
@@ -403,3 +417,25 @@ CI-джоба `native-go` (NDK `30.0.14904198`), артефакт — `jniLibs-l
 **Подпись лидера:** агент №1 · `arena/9219699d-kate2` · 2026-10-28 · мандат 4/5, ограничения приняты
 (`1_V12` §2).
 **Требуется:** подпись арбитра (№5) в части «доказано / не доказано»; `K-40` у №4; сверка №2 и №3.
+
+---
+
+## 14. Исполнение `V17`: P1 — хранилище и логи (2026-11-01)
+
+Коммит `b97798e` (поверх `e035d61`, где закрыты `K-08`/`K-10`). Четыре пункта P1 и одна новая запись.
+
+| Пункт | Корень | Исправление |
+|---|---|---|
+| `K-12` | `hasPermission()` = `true` на API < 30 вопреки тому, что `WRITE_EXTERNAL_STORAGE` — dangerous с API 23; runtime-запроса не было нигде | `StorageAccess` (таблица решений, 12 тестов), реальные гранты в `ExternalStorageManager`, `RequestPermission`-лоунчер в UI, `requestLegacyExternalStorage` для Android 10 |
+| `K-09a` | спаны сортировались и суммировались; `removeSpan` до валидации | `CacheStitch` (непрерывность, файлы, длина, `accepts()`), публикация только проверенного `.part`, `removeSpan` после проверки |
+| `K-09b` | усечённый спан → короткий, но не-`null` `ByteArray` | `readCacheKeyBytes` возвращает `null` при `!complete` |
+| `K-13` | редакт жил только в `UploadWorker` (2 регулярки, при отправке) | `LogRedaction` применяется при записи и при отправке; 15 тестов; `error_description` обрезается и маскируется |
+| `K-50` | сумма длин как доказательство полноты ещё в двух местах | `CacheRecovery` и `DownloadManager` требуют `complete` |
+
+Локально: **137/137** (`rev/report/jvm-tests.log`), Android-слой — только CI (`compile · test ·
+assembleDebug`): `ExternalStorageManager`, `LibraryScreen`, `MusicViewModel`, `AppLogger`,
+`CacheRecovery`, `DownloadManager`, `VkAuthLoginClient` локально не компилируются.
+
+**Не проверено на устройстве:** диалог разрешения на Android 7–10 (в песочнице нет ни эмулятора, ни
+SDK), поведение `requestLegacyExternalStorage` на Android 10, отсутствие регрессии логов при
+реальном объёме (регулярки прогоняются на каждой строке).
