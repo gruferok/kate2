@@ -1,0 +1,56 @@
+Go harness — 2026-10-29T02:18:47Z
+go     : go version go1.27.3 linux/amd64
+module : 0a7beb1
+
+== 1/5 jni.h
+  jni.h: 76018 bytes
+  jni_md.h: 2208 bytes
+
+== 2/5 module sources (github tags, verified against go.sum)
+  OK   github.com/refraction-networking/utls@v1.8.2/go.mod  (308 files)
+  OK   github.com/andybalholm/brotli@v1.0.6/go.mod  (68 files)
+  OK   github.com/klauspost/compress@v1.17.4/go.mod  (441 files)
+  OK   golang.org/x/crypto@v0.36.0/go.mod  (371 files)
+  OK   golang.org/x/sys@v0.31.0/go.mod  (537 files)
+
+append to go.mod for an offline build:
+
+replace github.com/refraction-networking/utls => /tmp/go-harness/tree/github.com/refraction-networking/utls
+replace github.com/andybalholm/brotli => /tmp/go-harness/tree/github.com/andybalholm/brotli
+replace github.com/klauspost/compress => /tmp/go-harness/tree/github.com/klauspost/compress
+replace golang.org/x/crypto => /tmp/go-harness/tree/golang.org/x/crypto
+replace golang.org/x/sys => /tmp/go-harness/tree/golang.org/x/sys
+
+== 3/5 go vet + gofmt
+--- go vet
+vet: ok
+gofmt: ok
+
+== 4/5 go test
+=== RUN   TestPerformRequestReturnsStatusAndBody
+--- PASS: TestPerformRequestReturnsStatusAndBody (0.00s)
+=== RUN   TestHandshakeUsesChromeFingerprint
+--- PASS: TestHandshakeUsesChromeFingerprint (0.00s)
+=== RUN   TestCallerHeadersAreSent
+--- PASS: TestCallerHeadersAreSent (0.00s)
+=== RUN   TestMalformedHeadersJsonIsNotFatal
+--- PASS: TestMalformedHeadersJsonIsNotFatal (0.00s)
+=== RUN   TestPerformRequestReportsErrors
+--- PASS: TestPerformRequestReportsErrors (0.00s)
+=== RUN   TestExecuteRequestNullArgumentEnvelopeIsValidJSON
+--- PASS: TestExecuteRequestNullArgumentEnvelopeIsValidJSON (0.00s)
+PASS
+ok  	vk_tls_spoof	0.015s
+
+== 5/5 c-shared build (host arch) + symbol check
+  JNI export present, 12M
+libvk_tls_spoof_host.so: go1.27.3
+	path	vk_tls_spoof
+	mod	vk_tls_spoof	(devel)	
+
+== summary
+  vet+fmt    : PASS
+  go test    : PASS
+  c-shared   : PASS
+  log        : rev/report/go-tests.log
+  note       : Android ABIs (.so for arm64/armv7/x86_64) need the NDK — built in CI.

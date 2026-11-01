@@ -136,3 +136,94 @@ jobs:
       - name: Stop Gradle daemons
         if: always()
         run: ./gradlew --stop || true
+
+  # The JNI library that NativeVkClient talks to. cgo is mandatory here, so this job
+  # needs both a Go toolchain and the NDK — the same NDK version the app pins.
+  # Before this existed, `native/vk_tls_spoof/main.go` was never compiled by CI, and it
+  # did not compile at all (see rev/report/1_V16.md).
+  native-go:
+    name: go · vet · test · 3 ABIs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (jni.h for cgo)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: native/vk_tls_spoof/go.mod
+          cache-dependency-path: native/vk_tls_spoof/go.sum
+
+      - name: Install Android NDK
+        run: |
+          set -euo pipefail
+          SDK="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -sSLo /tmp/cmdline-tools.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          export ANDROID_HOME="$SDK"
+          export PATH="$SDK/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "ndk;30.0.14904198"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+
+      # cgo needs jni.h even to type-check the package, and jni.h lives in the JDK
+      # (that is why this job installs one). It is exported in the shell rather than via
+      # a workflow-level `env:` — setup-java publishes JAVA_HOME through $GITHUB_ENV, and
+      # that is not visible to `${{ env.* }}` expressions.
+      - name: go vet
+        working-directory: native/vk_tls_spoof
+        run: |
+          set -euo pipefail
+          export CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
+          go vet ./...
+          gofmt -l . | tee /tmp/fmt.txt
+          test ! -s /tmp/fmt.txt || { echo "::error::gofmt reports unformatted files"; exit 1; }
+
+      - name: go test
+        working-directory: native/vk_tls_spoof
+        run: |
+          set -euo pipefail
+          export CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
+          go test -v ./...
+
+      # The real deliverable: the .so for every ABI the APK ships.
+      - name: Build libvk_tls_spoof.so (arm64-v8a, armeabi-v7a, x86_64)
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.14904198"
+          # jni.h for the Android build comes from the NDK sysroot, not the JDK.
+          test -f "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/jni.h" \
+            || { echo "::error::jni.h missing from the NDK sysroot"; exit 1; }
+          OUT_DIR="$RUNNER_TEMP/jniLibs" ./native/vk_tls_spoof/compile_all.sh
+
+      - name: Check exported symbols and build info
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            so="$RUNNER_TEMP/jniLibs/$abi/libvk_tls_spoof.so"
+            echo "== $abi"
+            # NDK llvm-nm, so no host binutils are needed.
+            "$ANDROID_HOME/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" \
+              -D --defined-only "$so" | grep -q "Java_com_katplus_app_data_remote_NativeVkClient_ExecuteRequest" \
+              || { echo "::error::$abi is missing the JNI export"; exit 1; }
+            go version -m "$so" | head -3
+          done
+
+      - name: Upload JNI libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: jniLibs-libvk_tls_spoof
+          path: ${{ runner.temp }}/jniLibs/**/libvk_tls_spoof.so
+          if-no-files-found: error
+          retention-days: 14

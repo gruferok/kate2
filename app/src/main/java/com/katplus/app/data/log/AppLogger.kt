@@ -99,23 +99,33 @@ class AppLogger @Inject constructor(
     fun shareableFile(): File = logFile
 
     private fun enqueue(level: String, tag: String, message: String, t: Throwable?) {
+        // K-13: redact HERE, not only at upload time. Until this existed the log
+        // file itself carried tokens (`access_token=`, `sig=`, refresh tokens,
+        // cookies) and the only filter was UploadWorker's two regexes, applied
+        // after the file had already been written and handed to share intents.
+        // Call sites may still redact; this is the backstop that makes a
+        // forgotten call site harmless.
+        val safeMessage = LogRedaction.redact(message)
         // Always mirror to logcat too — easier to diagnose during dev.
         when (level) {
-            "D" -> Log.d(tag, message)
-            "I" -> Log.i(tag, message)
-            "W" -> Log.w(tag, message, t)
-            "E" -> Log.e(tag, message, t)
+            "D" -> Log.d(tag, safeMessage)
+            "I" -> Log.i(tag, safeMessage)
+            "W" -> Log.w(tag, safeMessage, t)
+            "E" -> Log.e(tag, safeMessage, t)
         }
         val line = buildString {
             append(timestampFmt.get()!!.format(Date()))
             append(' ').append(level)
             append(' ').append(tag).append(": ")
-            append(message)
+            append(safeMessage)
             if (t != null) {
                 append('\n')
                 val sw = StringWriter()
                 t.printStackTrace(PrintWriter(sw))
-                append(sw.toString().trimEnd())
+                // Exception messages embed URLs just as often as log calls do
+                // ("unexpected url: …?access_token=…"), so the trace goes
+                // through the same filter.
+                append(LogRedaction.redact(sw.toString().trimEnd()))
             }
             append('\n')
         }
@@ -128,7 +138,7 @@ class AppLogger @Inject constructor(
         // collapses a flurry of consecutive failures into a single upload.
         if (level == "E" || level == "W") {
             try {
-                onError?.invoke(tag, message, t)
+                onError?.invoke(tag, safeMessage, t)
             } catch (_: Throwable) { /* never let the hook crash the logger */ }
         }
     }

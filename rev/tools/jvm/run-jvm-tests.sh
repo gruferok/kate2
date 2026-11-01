@@ -48,10 +48,15 @@ PROD=(
     app/src/main/java/com/katplus/app/data/repository/LibraryMerge.kt
     app/src/main/java/com/katplus/app/data/repository/MusicRepository.kt
     app/src/main/java/com/katplus/app/data/repository/PageCursor.kt
+    app/src/main/java/com/katplus/app/data/log/LogRedaction.kt
     app/src/main/java/com/katplus/app/data/repository/VkApiError.kt
     app/src/main/java/com/katplus/app/data/repository/VkCatalogParser.kt
+    app/src/main/java/com/katplus/app/data/storage/CacheStitch.kt
     app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt
     app/src/main/java/com/katplus/app/data/storage/Mp3Encoder.kt
+    app/src/main/java/com/katplus/app/data/storage/Mp3Retry.kt
+    app/src/main/java/com/katplus/app/data/storage/PoolSweep.kt
+    app/src/main/java/com/katplus/app/data/storage/StorageAccess.kt
     app/src/main/java/com/katplus/app/service/MediaCommandBus.kt
     app/src/main/java/com/katplus/app/sync/ClockSync.kt
     app/src/main/java/com/katplus/app/sync/FollowSync.kt
@@ -63,10 +68,15 @@ PROD=(
 )
 
 TESTS=(
+    app/src/test/java/com/katplus/app/data/log/LogRedactionTest.kt
     app/src/test/java/com/katplus/app/data/repository/LibraryMergeTest.kt
     app/src/test/java/com/katplus/app/data/repository/PageCursorTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkCatalogParserTest.kt
+    app/src/test/java/com/katplus/app/data/storage/CacheStitchTest.kt
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
+    app/src/test/java/com/katplus/app/data/storage/Mp3RetryTest.kt
+    app/src/test/java/com/katplus/app/data/storage/PoolSweepTest.kt
+    app/src/test/java/com/katplus/app/data/storage/StorageAccessTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
     app/src/test/java/com/katplus/app/sync/ClockAndFollowTest.kt
     app/src/test/java/com/katplus/app/sync/SecureChannelTest.kt
@@ -74,10 +84,15 @@ TESTS=(
 )
 
 TEST_CLASSES=(
+    com.katplus.app.data.log.LogRedactionTest
     com.katplus.app.data.repository.LibraryMergeTest
     com.katplus.app.data.repository.PageCursorTest
     com.katplus.app.data.repository.VkCatalogParserTest
+    com.katplus.app.data.storage.CacheStitchTest
     com.katplus.app.data.storage.LibraryLayoutTest
+    com.katplus.app.data.storage.Mp3RetryTest
+    com.katplus.app.data.storage.PoolSweepTest
+    com.katplus.app.data.storage.StorageAccessTest
     com.katplus.app.service.MediaCommandBusTest
     com.katplus.app.sync.ClockSyncTest
     com.katplus.app.sync.FollowSyncTest

@@ -1,20 +1,35 @@
-JVM test harness — 2026-10-28T11:28:22Z
+JVM test harness — 2026-11-01T01:54:37Z
 kotlinc: info: kotlinc-jvm 2.4.21 (JRE 21.0.8+9-LTS)
 java   : openjdk version "21.0.8" 2025-07-15 LTS
-module : cb3756b
+module : e035d61
 
 == 1/4 local dependencies
   coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
   provenance -> /home/user/kate2/rev/tools/jvm/libs/PROVENANCE.txt
 
-== 2/4 compiling 19 production files + 8 test classes
-  ok: 145 classes
+== 2/4 compiling 24 production files + 13 test classes
+  ok: 166 classes
 
 == 3/4 gson compat vs gson's own tokenizer
 gson compat self-test: checks=78 differences=0
 RESULT: MATCHES REAL GSON TOKENIZER
 
 == 4/4 project unit tests
+  PASS  LogRedactionTest.access_token in a query string is masked
+  PASS  LogRedactionTest.bearer header is masked
+  PASS  LogRedactionTest.benign parameters are untouched
+  PASS  LogRedactionTest.cookie header is masked
+  PASS  LogRedactionTest.empty input stays empty
+  PASS  LogRedactionTest.error_description is masked and shortened
+  PASS  LogRedactionTest.json bodies are masked
+  PASS  LogRedactionTest.legacy 85 char hex token is masked
+  PASS  LogRedactionTest.password in a form body is masked
+  PASS  LogRedactionTest.redaction is idempotent
+  PASS  LogRedactionTest.refresh token and client secret are masked
+  PASS  LogRedactionTest.several secrets in one line are all masked
+  PASS  LogRedactionTest.short description is kept as is
+  PASS  LogRedactionTest.sig is masked too
+  PASS  LogRedactionTest.vk token shape is masked even without a param name
   PASS  LibraryMergeTest.complete refresh drops VK rows no longer on VK and takes VK order
   PASS  LibraryMergeTest.duplicates are collapsed so positions stay unique
   PASS  LibraryMergeTest.empty library takes the VK list as is
@@ -43,6 +58,18 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  VkCatalogParserTest.getSection shape and inline layout titles
   PASS  VkCatalogParserTest.skipped titled block does not leak its show-all to the next header
   PASS  VkCatalogParserTest.track artists list main then featured without duplicates
+  PASS  CacheStitchTest.a backing file longer than declared is still accepted
+  PASS  CacheStitchTest.a hole makes the plan incomplete
+  PASS  CacheStitchTest.a span without a backing file is rejected
+  PASS  CacheStitchTest.a truncated backing file is rejected
+  PASS  CacheStitchTest.accepts requires a published file of exactly the planned size
+  PASS  CacheStitchTest.empty span list has no bytes and is not complete
+  PASS  CacheStitchTest.overlapping spans are rejected instead of duplicated
+  PASS  CacheStitchTest.single full span is complete
+  PASS  CacheStitchTest.spans given out of order are sorted before the check
+  PASS  CacheStitchTest.spans not starting at zero are rejected
+  PASS  CacheStitchTest.two adjacent spans are complete
+  PASS  CacheStitchTest.zero length span is not complete
   PASS  LibraryLayoutTest.fileName_builds_artist_dash_title_dot_ext
   PASS  LibraryLayoutTest.freeFileName_never_returns_a_taken_name
   PASS  LibraryLayoutTest.freeFileName_returns_clean_name_when_free
@@ -52,6 +79,38 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  LibraryLayoutTest.resolveNames_disambiguates_same_base_by_sorted_id
   PASS  LibraryLayoutTest.sanitize_replaces_a_name_made_only_of_dots
   PASS  LibraryLayoutTest.sanitize_replaces_forbidden_chars_and_trims
+  PASS  Mp3RetryTest.a fresh track is attempted
+  PASS  Mp3RetryTest.a permanently broken track stops being retried after MAX_ATTEMPTS launches
+  PASS  Mp3RetryTest.an id containing an equals sign survives the round trip
+  PASS  Mp3RetryTest.decode tolerates junk and empty input
+  PASS  Mp3RetryTest.encode decode round trips
+  PASS  Mp3RetryTest.forgetSucceeded drops converted ids
+  PASS  Mp3RetryTest.pass claims done only when nothing failed or all failures are exhausted
+  PASS  Mp3RetryTest.recordFailures counts each failure once
+  PASS  Mp3RetryTest.recordFailures with nothing failed returns the same map
+  PASS  Mp3RetryTest.retries are bounded by MAX_ATTEMPTS
+  PASS  PoolSweepTest.duplicate in the named tree is deletable
+  PASS  PoolSweepTest.empty pool yields an empty plan
+  PASS  PoolSweepTest.extension mismatch keeps the file
+  PASS  PoolSweepTest.file with no cached row is kept
+  PASS  PoolSweepTest.file without extension is matched by its whole name
+  PASS  PoolSweepTest.ids with slash and colon map to the sanitized pool name
+  PASS  PoolSweepTest.mixed pool splits into the four buckets
+  PASS  PoolSweepTest.pool directory prefix match is on whole path segments
+  PASS  PoolSweepTest.row still pointing into the pool keeps its file
+  PASS  PoolSweepTest.size mismatch is not proof and keeps both
+  PASS  StorageAccessTest.api 24 minimum supported level behaves like api 29
+  PASS  StorageAccessTest.api 29 permanently denied falls back to app settings
+  PASS  StorageAccessTest.api 29 re-asks while the system still shows the rationale
+  PASS  StorageAccessTest.api 29 with legacy grant is granted
+  PASS  StorageAccessTest.api 29 without grant asks the runtime dialog on first attempt
+  PASS  StorageAccessTest.api 30 is the boundary of the all-files model
+  PASS  StorageAccessTest.api 34 with all-files access is granted
+  PASS  StorageAccessTest.api 34 without all-files access opens settings and never asks a dialog
+  PASS  StorageAccessTest.isGranted is true only for a real grant
+  PASS  StorageAccessTest.legacy permission name matches the platform constant
+  PASS  StorageAccessTest.pre-marshmallow install-time grants still count
+  PASS  StorageAccessTest.the runtime dialog only exists below api 30
   PASS  MediaCommandBusTest.activityRecreate_oldVmClearedAfterNewInit_keepsVmOwnership
   PASS  MediaCommandBusTest.strayClear_neverGoesNegative
   PASS  ClockSyncTest.docExample
@@ -94,7 +153,7 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SyncCryptoTest.proofs_matchDocVector
   PASS  SyncCryptoTest.salt_isOrderedByIdButNoncesKeepRoleOrder
 
-passed=78 failed=0
+passed=137 failed=0
 RESULT: OK
 
 == summary

@@ -3,6 +3,7 @@ package com.katplus.app.data.session
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.katplus.app.data.log.AppLogger
+import com.katplus.app.data.log.LogRedaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -196,8 +197,14 @@ class VkAuthLoginClient @Inject constructor(
             else -> {
                 // Do NOT echo the raw body — VK occasionally reflects request
                 // params in its error responses and we don't want the password
-                // landing in app_log.txt or logcat.
-                appLogger.w(TAG, "login: unknown error=$error desc=$description")
+                // landing in app_log.txt or logcat. K-13: the description is
+                // passed through the redactor and cut to one short excerpt even
+                // so; AppLogger applies the same filter as a second line of
+                // defence.
+                appLogger.w(
+                    TAG,
+                    "login: unknown error=$error desc=${LogRedaction.redactDescription(description)}"
+                )
                 return LoginOutcome.Blocked(description.ifBlank { "Ошибка VK: $error" })
             }
         }

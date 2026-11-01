@@ -327,6 +327,40 @@ class MusicViewModel @Inject constructor(
 
     fun requestExternalStoragePermissionIntent() = externalStorage.requestPermissionIntent()
 
+    // ── K-12: obtaining the storage grant on API 24–29 ───────────────────────
+    //
+    // On API 30+ the grant is MANAGE_EXTERNAL_STORAGE: a *special* permission
+    // with no dialog, only the "All files access" settings screen. On API 24–29
+    // it is WRITE_EXTERNAL_STORAGE, a *dangerous* runtime permission that this
+    // app never actually requested (see ExternalStorageManager.hasPermission).
+    // The UI asks these three questions before showing anything to the user.
+
+    /** True when the OS can show the runtime dialog at all (API 24–29). */
+    val storagePermissionNeedsRuntimeDialog: Boolean
+        get() = externalStorage.canRequestAtRuntime()
+
+    /**
+     * Ask → dialog, or → settings. `showRationale` comes from
+     * `shouldShowRequestPermissionRationale` in the Activity.
+     */
+    fun storageAccessAction(showRationale: Boolean) = externalStorage.accessAction(showRationale)
+
+    /** Call right before launching the runtime dialog (persisted flag). */
+    fun markStorageRuntimeRequested() = externalStorage.markRuntimeRequested()
+
+    /**
+     * Result of the runtime dialog. A grant unlocks the same path a manual
+     * settings toggle does: create the tree, then re-run the (idempotent)
+     * migration so tracks stranded in the internal cache move to `/sdcard/EMO`.
+     */
+    fun onStoragePermissionResult(granted: Boolean) {
+        refreshStoragePermission()
+        if (!granted) {
+            _infoMessage.value =
+                "Доступ к файлам не выдан — папка EMO не создаётся, треки идут во внутренний кэш"
+        }
+    }
+
     // ── Local audio import ───────────────────────────────────────────────────
 
     private val _localImportStatus = MutableStateFlow<String?>(null)
