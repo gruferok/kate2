@@ -1,14 +1,14 @@
-JVM test harness — 2026-10-28T11:28:22Z
+JVM test harness — 2026-11-01T01:43:00Z
 kotlinc: info: kotlinc-jvm 2.4.21 (JRE 21.0.8+9-LTS)
 java   : openjdk version "21.0.8" 2025-07-15 LTS
-module : cb3756b
+module : 79b98dc
 
 == 1/4 local dependencies
   coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
   provenance -> /home/user/kate2/rev/tools/jvm/libs/PROVENANCE.txt
 
-== 2/4 compiling 19 production files + 8 test classes
-  ok: 145 classes
+== 2/4 compiling 21 production files + 10 test classes
+  ok: 154 classes
 
 == 3/4 gson compat vs gson's own tokenizer
 gson compat self-test: checks=78 differences=0
@@ -52,6 +52,26 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  LibraryLayoutTest.resolveNames_disambiguates_same_base_by_sorted_id
   PASS  LibraryLayoutTest.sanitize_replaces_a_name_made_only_of_dots
   PASS  LibraryLayoutTest.sanitize_replaces_forbidden_chars_and_trims
+  PASS  Mp3RetryTest.a fresh track is attempted
+  PASS  Mp3RetryTest.a permanently broken track stops being retried after MAX_ATTEMPTS launches
+  PASS  Mp3RetryTest.an id containing an equals sign survives the round trip
+  PASS  Mp3RetryTest.decode tolerates junk and empty input
+  PASS  Mp3RetryTest.encode decode round trips
+  PASS  Mp3RetryTest.forgetSucceeded drops converted ids
+  PASS  Mp3RetryTest.pass claims done only when nothing failed or all failures are exhausted
+  PASS  Mp3RetryTest.recordFailures counts each failure once
+  PASS  Mp3RetryTest.recordFailures with nothing failed returns the same map
+  PASS  Mp3RetryTest.retries are bounded by MAX_ATTEMPTS
+  PASS  PoolSweepTest.duplicate in the named tree is deletable
+  PASS  PoolSweepTest.empty pool yields an empty plan
+  PASS  PoolSweepTest.extension mismatch keeps the file
+  PASS  PoolSweepTest.file with no cached row is kept
+  PASS  PoolSweepTest.file without extension is matched by its whole name
+  PASS  PoolSweepTest.ids with slash and colon map to the sanitized pool name
+  PASS  PoolSweepTest.mixed pool splits into the four buckets
+  PASS  PoolSweepTest.pool directory prefix match is on whole path segments
+  PASS  PoolSweepTest.row still pointing into the pool keeps its file
+  PASS  PoolSweepTest.size mismatch is not proof and keeps both
   PASS  MediaCommandBusTest.activityRecreate_oldVmClearedAfterNewInit_keepsVmOwnership
   PASS  MediaCommandBusTest.strayClear_neverGoesNegative
   PASS  ClockSyncTest.docExample
@@ -94,7 +114,7 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SyncCryptoTest.proofs_matchDocVector
   PASS  SyncCryptoTest.salt_isOrderedByIdButNoncesKeepRoleOrder
 
-passed=78 failed=0
+passed=98 failed=0
 RESULT: OK
 
 == summary

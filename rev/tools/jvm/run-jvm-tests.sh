@@ -52,6 +52,8 @@ PROD=(
     app/src/main/java/com/katplus/app/data/repository/VkCatalogParser.kt
     app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt
     app/src/main/java/com/katplus/app/data/storage/Mp3Encoder.kt
+    app/src/main/java/com/katplus/app/data/storage/Mp3Retry.kt
+    app/src/main/java/com/katplus/app/data/storage/PoolSweep.kt
     app/src/main/java/com/katplus/app/service/MediaCommandBus.kt
     app/src/main/java/com/katplus/app/sync/ClockSync.kt
     app/src/main/java/com/katplus/app/sync/FollowSync.kt
@@ -67,6 +69,8 @@ TESTS=(
     app/src/test/java/com/katplus/app/data/repository/PageCursorTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkCatalogParserTest.kt
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
+    app/src/test/java/com/katplus/app/data/storage/Mp3RetryTest.kt
+    app/src/test/java/com/katplus/app/data/storage/PoolSweepTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
     app/src/test/java/com/katplus/app/sync/ClockAndFollowTest.kt
     app/src/test/java/com/katplus/app/sync/SecureChannelTest.kt
@@ -78,6 +82,8 @@ TEST_CLASSES=(
     com.katplus.app.data.repository.PageCursorTest
     com.katplus.app.data.repository.VkCatalogParserTest
     com.katplus.app.data.storage.LibraryLayoutTest
+    com.katplus.app.data.storage.Mp3RetryTest
+    com.katplus.app.data.storage.PoolSweepTest
     com.katplus.app.service.MediaCommandBusTest
     com.katplus.app.sync.ClockSyncTest
     com.katplus.app.sync.FollowSyncTest

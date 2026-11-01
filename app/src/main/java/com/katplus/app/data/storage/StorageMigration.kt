@@ -829,12 +829,43 @@ class StorageMigration @Inject constructor(
             if (good) ok++ else { trackDao.markUncached(t.id); bad++ }
         }
 
-        // 4) Only now remove old artifacts: numbered pool files, any .m3u8 in
-        //    the (new) Russian category dirs, and the WHOLE legacy English
-        //    category tree (My Music / Liked / Playlists) — those only ever
-        //    held .m3u8/symlink pointers into the now-deleted pool.
+        // 4) Only now remove old artifacts: pool files that are provably duplicated in
+        //    the named tree, any .m3u8 in the (new) Russian category dirs, and the WHOLE
+        //    legacy English category tree (My Music / Liked / Playlists) — those only
+        //    ever held .m3u8/symlink pointers into the pool.
+        //
+        //    K-08: the pool used to be deleted wholesale. The rebuild homes only tracks
+        //    that belong to a collection (LibraryLayout.homeCategory returns null for a
+        //    cached track in no library/liked/playlist), so such a track's pool file is
+        //    its ONLY copy — deleting it left the row isCached=1 pointing at nothing.
+        //    PoolSweep decides per file, and is unit-tested; see that file for the rules.
+        var swept = 0
+        var keptPool = 0
         runCatching {
-            esm.audioPoolDir.listFiles()?.forEach { f -> runCatching { f.delete() } }
+            val poolDir = esm.audioPoolDir
+            val files = poolDir.listFiles()?.filter { it.isFile }.orEmpty()
+            val pool = files.map { PoolSweep.PoolFile(it.name, it.length()) }
+            val homedRows = trackDao.getCachedTracksSync().mapNotNull { t ->
+                val lp = t.localFilePath
+                if (lp.isNullOrBlank() || lp.startsWith("http") || lp.startsWith("cache://")) {
+                    null
+                } else {
+                    val f = File(lp.removePrefix("file://"))
+                    if (!f.exists()) null else PoolSweep.HomedFile(t.id, f.absolutePath, f.length())
+                }
+            }
+            val plan = PoolSweep.plan(pool, homedRows, poolDir.absolutePath)
+            for (name in plan.deletable) {
+                if (runCatching { File(poolDir, name).delete() }.getOrDefault(false)) swept++
+            }
+            keptPool = plan.keep.size
+            if (keptPool > 0) {
+                appLogger.w(
+                    TAG,
+                    "migrateToNamedLayoutOnce: kept $keptPool pool file(s) — live=${plan.keepLive.size} " +
+                        "different=${plan.keepDifferent.size} orphan=${plan.keepOrphan.size}"
+                )
+            }
             (listOf(esm.myMusicDir, esm.likedDir) + (esm.playlistsDir.listFiles()?.toList() ?: emptyList())).forEach { dir ->
                 if (dir.isDirectory) dir.listFiles { f -> f.extension.equals("m3u8", true) }?.forEach { runCatching { it.delete() } }
             }
@@ -842,7 +873,7 @@ class StorageMigration @Inject constructor(
         }
 
         prefs.edit().putBoolean(KEY_NAMED_LAYOUT_DONE, true).apply()
-        val msg = "homed=$ok demoted=$demoted unverified=$bad"
+        val msg = "homed=$ok demoted=$demoted unverified=$bad swept=$swept keptPool=$keptPool"
         appLogger.i(TAG, "migrateToNamedLayoutOnce: done — $msg")
         msg
     }
@@ -1169,7 +1200,11 @@ class StorageMigration @Inject constructor(
             return@withContext "mp3 encoder unavailable"
         }
 
-        val candidates = trackDao.getCachedTracksSync().filter { t ->
+        // K-10: which tracks already failed, and how often. Without this the pass only
+        // ever wrote its done-flag on a perfect run, so a single permanently broken file
+        // meant a full decode+encode attempt on every cold start, forever.
+        val previousFailures = Mp3Retry.decode(prefs.getString(KEY_MP3_FAILURES, null))
+        val all = trackDao.getCachedTracksSync().filter { t ->
             val lp = t.localFilePath
             // `local:` tracks are the user's OWN imported files. Some are
             // lossless; re-encoding those to MP3 would throw away quality they
@@ -1180,19 +1215,30 @@ class StorageMigration @Inject constructor(
                 File(lp).let { it.exists() && it.length() > 0 } &&
                 !lp.endsWith(".mp3", ignoreCase = true)
         }
+        var exhausted = 0
+        val candidates = all.filter { t ->
+            val attempt = Mp3Retry.shouldAttempt(t.id, previousFailures)
+            if (!attempt) exhausted++
+            attempt
+        }
         if (candidates.isEmpty()) {
             prefs.edit().putBoolean(KEY_MP3_CONVERT_DONE, true).apply()
+            if (exhausted > 0) {
+                appLogger.w(TAG, "convertLibraryToMp3Once: $exhausted track(s) gave up after ${Mp3Retry.MAX_ATTEMPTS} attempts")
+            }
             return@withContext "nothing to convert"
         }
-        appLogger.i(TAG, "convertLibraryToMp3Once: ${candidates.size} track(s) to convert")
+        appLogger.i(TAG, "convertLibraryToMp3Once: ${candidates.size} track(s) to convert, $exhausted given up")
 
         var converted = 0
         var renamed = 0
         var failed = 0
+        val failedIds = ArrayList<String>()
+        val succeededIds = ArrayList<String>()
         for ((index, track) in candidates.withIndex()) {
             _mp3ConversionStatus.value = "Конвертация в MP3: ${index + 1}/${candidates.size}"
             val old = File(track.localFilePath ?: continue)
-            if (!old.exists()) { failed++; continue }
+            if (!old.exists()) { failed++; failedIds.add(track.id); continue }
             try {
                 // Already MP3 behind the wrong extension — the payload is fine,
                 // only the name lies. Re-placing it under a .mp3 name is enough.
@@ -1216,6 +1262,7 @@ class StorageMigration @Inject constructor(
                 if (!produced) {
                     appLogger.w(TAG, "convertLibraryToMp3Once: ${track.id} conversion failed — original kept")
                     failed++
+                    failedIds.add(track.id)
                     continue
                 }
 
@@ -1227,6 +1274,7 @@ class StorageMigration @Inject constructor(
                     appLogger.w(TAG, "convertLibraryToMp3Once: ${track.id} placement rejected the mp3 — original kept")
                     runCatching { staged.delete() }
                     failed++
+                    failedIds.add(track.id)
                     continue
                 }
                 // Placement succeeded and Room now points at the .mp3. Safe to
@@ -1237,16 +1285,35 @@ class StorageMigration @Inject constructor(
                     deleteStaleCategoryLinks(File(oldPath), oldLength)
                 }
                 if (alreadyMp3) renamed++ else converted++
+                succeededIds.add(track.id)
             } catch (e: Exception) {
                 appLogger.w(TAG, "convertLibraryToMp3Once: ${track.id} failed: ${e.message}")
                 failed++
+                failedIds.add(track.id)
             }
         }
         _mp3ConversionStatus.value = null
-        // Only claim the pass is done when nothing was left behind; otherwise
-        // the next launch retries the stragglers.
-        if (failed == 0) prefs.edit().putBoolean(KEY_MP3_CONVERT_DONE, true).apply()
-        val summary = "converted=$converted renamed=$renamed failed=$failed"
+        // K-10: retry the stragglers, but a bounded number of times. The flag is written
+        // when nothing failed, or when every remaining failure has exhausted its
+        // attempts — otherwise one unreadable file pinned the whole pass (and its UI
+        // status line) to every cold start.
+        val failures = Mp3Retry.forgetSucceeded(
+            Mp3Retry.recordFailures(previousFailures, failedIds),
+            succeededIds
+        )
+        runCatching {
+            prefs.edit().putString(KEY_MP3_FAILURES, Mp3Retry.encode(failures)).apply()
+        }
+        val done = failed == 0 || Mp3Retry.canClaimDone(failedIds, failures)
+        if (done) prefs.edit().putBoolean(KEY_MP3_CONVERT_DONE, true).apply()
+        if (!done) {
+            appLogger.w(
+                TAG,
+                "convertLibraryToMp3Once: will retry ${failedIds.size} track(s) next launch " +
+                    "(attempt ${failedIds.maxOfOrNull { failures[it] ?: 0 } ?: 0}/${Mp3Retry.MAX_ATTEMPTS})"
+            )
+        }
+        val summary = "converted=$converted renamed=$renamed failed=$failed done=$done"
         appLogger.i(TAG, "convertLibraryToMp3Once: $summary")
         summary
     }
@@ -2318,6 +2385,8 @@ class StorageMigration @Inject constructor(
         const val KEY_M4A_TO_MP3_DONE = "m4a_to_mp3_rescue_v1_done"
         /** Whole-library re-encode to MP3. Bump the suffix if the rules change. */
         const val KEY_MP3_CONVERT_DONE = "mp3_convert_v1_done"
+        /** K-10: per-track failure counters for the mp3 pass, see [Mp3Retry]. */
+        const val KEY_MP3_FAILURES = "mp3_convert_v1_failures"
         const val KEY_NAMED_LAYOUT_DONE = "named_layout_v1_done"
         // Recovery for the named-layout migration that demoted SimpleCache-only
         // (HLS) tracks. Bump the suffix when the recovery semantics change so
