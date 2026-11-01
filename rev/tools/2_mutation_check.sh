@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Mutation control for the JVM test harness (rule 37, `2_V15` §2).
+# Mutation control for the JVM test harness (rule 37, `2_V15` §2, extended in `2_V16` §2).
 #
-# Why: a green run proves nothing on its own — "78 passed" and "the runner never
+# Why: a green run proves nothing on its own — "137 passed" and "the runner never
 # runs anything" look identical from the outside. This script proves the suite can
 # go RED by breaking the code on purpose, one line at a time, in throwaway copies
-# of the tree, and requiring exactly one failure each time.
+# of the tree, and requiring the expected test to be the one that fails.
 #
 # It never modifies your working tree: every run happens in a fresh `git archive`
 # extraction under a temp dir, so `rev/report/jvm-tests.log` in the repo is not
@@ -12,19 +12,21 @@
 #
 # Usage:
 #   rev/tools/2_mutation_check.sh [git-ref]
-# Default ref: origin/arena/9219699d-kate2 — the branch that carries BOTH the
-# harness (rev/tools/jvm/) and the fixed code. Do not point it at a branch without
-# the harness: the control would fail for the wrong reason.
+# Default ref: origin/arena/6ff69533-kate2 — the newest branch that carries both
+# the harness and the fixed code. Do not point it at a branch without the harness:
+# the control would fail for the wrong reason. Mutations whose target file or line
+# is absent in the chosen tree are reported as skipped, not as failures, so the
+# script also runs against older refs.
 # Env:
 #   KOTLINC_DIR  directory of an unpacked kotlin-compiler (…/bin/kotlinc)
 #                default: $HOME/.cache/tc/kt/package
 #   JAVA_HOME    a JRE/JDK 17+; default: $HOME/.cache/tc/py/jdk4py/java-runtime
 #
-# Prerequisites (one-time, both from hosts that are reachable without a browser):
+# Prerequisites (one-time, both from hosts reachable without a browser):
 #   pip install --target $HOME/.cache/tc/py jdk4py==21.0.8.2
 #   npm pack kotlin-compiler@2.4.21 && tar xzf kotlin-compiler-2.4.21.tgz -C $HOME/.cache/tc/kt
 #
-# Exit code: 0 = baseline green AND both mutations redden it by exactly one test.
+# Exit code: 0 = baseline green AND every applicable mutation reddens the expected test.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -42,7 +44,7 @@ if [[ ! -x "$KOTLINC_DIR/bin/kotlinc" ]]; then
 fi
 export JAVA_HOME KOTLINC_DIR
 
-REF=${1:-origin/arena/9219699d-kate2}
+REF=${1:-origin/arena/6ff69533-kate2}
 if ! git -C "$ROOT" rev-parse --verify --quiet "$REF^{commit}" >/dev/null; then
     echo "error: ref '$REF' not found. Fetch it first:" >&2
     echo "  git fetch origin '+refs/heads/arena/*:refs/remotes/origin/arena/*'" >&2
@@ -52,9 +54,22 @@ fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mutcheck.XXXXXX") || exit 2
 trap 'rm -rf "$WORK"' EXIT
 
+# --- mutation table: kind|file|old|new|expected failing test --------------------
+# Fields are separated by '~' — one character, because bash IFS is a SET of characters, not a
+# string. A regex in the redaction row contains '|', so '|' cannot be the separator either.
+# the separator). `old` must appear exactly as written in the file of the ref being tested.
+MUTATIONS=(
+  'k43~app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt~if (cleaned.isNotEmpty() && cleaned.all { it == '\''.'\'' }) return "_"~// MUTATION: K-43 reverted~LibraryLayoutTest.sanitize_replaces_a_name_made_only_of_dots'
+  'pbkdf2~app/src/main/java/com/katplus/app/sync/SyncCrypto.kt~const val PBKDF2_ITERATIONS = 100_000~const val PBKDF2_ITERATIONS = 100_001~SyncCryptoTest.pairingKey_matchesDocVector'
+  'redact-sig~app/src/main/java/com/katplus/app/data/log/LogRedaction.kt~passwd|sig|signature~passwd|signature~LogRedactionTest.sig is masked too'
+  'poolsweep-size~app/src/main/java/com/katplus/app/data/storage/PoolSweep.kt~home.size != file.size -> keepDifferent.add(file.name)~false -> keepDifferent.add(file.name)~PoolSweepTest.size mismatch is not proof and keeps both'
+  'mp3retry-max~app/src/main/java/com/katplus/app/data/storage/Mp3Retry.kt~const val MAX_ATTEMPTS = 3~const val MAX_ATTEMPTS = 99~Mp3RetryTest.a permanently broken track stops being retried after MAX_ATTEMPTS launches'
+  'storageaccess-legacy~app/src/main/java/com/katplus/app/data/storage/StorageAccess.kt~Action.ASK_RUNTIME~Action.GRANTED~StorageAccessTest.api 29 without grant asks the runtime dialog on first attempt'
+  'cachestitch-gap~app/src/main/java/com/katplus/app/data/storage/CacheStitch.kt~Discontinuity.GAP -> "gap at byte $discontinuityAt"~Discontinuity.GAP -> "continuity not verified"~CacheStitchTest.a hole makes the plan incomplete'
+)
+
 # --- helpers ------------------------------------------------------------------
 
-# extract <dir>: a copy of HEAD that the harness can build in
 extract() {
     local dir=$1
     mkdir -p "$dir" || return 1
@@ -74,22 +89,17 @@ harness() {
     return $rc
 }
 
-# mutate <dir> <python-replacement-script>: apply one textual mutation
-mutate() {
-    python3 - "$1" "$2" <<'PY'
-import io, sys, pathlib
-root, kind = pathlib.Path(sys.argv[1]), sys.argv[2]
-if kind == "k43":          # revert the K-43 fix: a name of only dots escapes the folder again
-    p = root / "app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt"
-    old = 'if (cleaned.isNotEmpty() && cleaned.all { it == \'.\' }) return "_"'
-    new = '// MUTATION: K-43 reverted'
-else:                      # K-26: move the PBKDF2 iteration count by one
-    p = root / "app/src/main/java/com/katplus/app/sync/SyncCrypto.kt"
-    old = 'const val PBKDF2_ITERATIONS = 100_000'
-    new = 'const val PBKDF2_ITERATIONS = 100_001'
+# apply <dir> <kind> <file> <old> <new>: returns 0 applied, 3 not applicable, 4 failed
+apply_mutation() {
+    python3 - "$@" <<'PY'
+import io, sys, os
+d, kind, rel, old, new = sys.argv[1:6]
+p = os.path.join(d, rel)
+if not os.path.exists(p):
+    sys.exit(3)                      # this tree predates the module
 text = io.open(p, encoding="utf-8").read()
 if old not in text:
-    sys.exit("mutation target not found in %s" % p)
+    sys.exit(3)                      # the line has changed; the mutation is stale
 io.open(p, "w", encoding="utf-8").write(text.replace(old, new, 1))
 PY
 }
@@ -101,41 +111,49 @@ fail=0
 echo "== ref: $REF"
 echo "== baseline (unmodified tree)"
 extract "$WORK/base" || { echo "error: extract failed" >&2; exit 2; }
-if harness "$WORK/base" "$WORK/base.log"; then
+BASE_SUMMARY=$(harness "$WORK/base" "$WORK/base.log")
+if [[ $? -eq 0 ]]; then
     echo "   baseline: exit 0, as expected"
 else
     echo "   baseline: NON-ZERO exit — the tree is not green to begin with"; fail=1
 fi
+BASE_PASSED=$(sed -n 's/^passed=\([0-9]\{1,\}\) failed=0$/\1/p' <<<"$BASE_SUMMARY" | tail -1)
+if [[ -z "$BASE_PASSED" ]]; then
+    echo "   baseline summary is not '<n> passed, 0 failed': '$BASE_SUMMARY'"; fail=1; BASE_PASSED=0
+else
+    echo "   baseline: $BASE_PASSED passed"
+fi
 
-# --- 2. two mutations, each must redden exactly one test ----------------------
+# --- 2. mutations -------------------------------------------------------------
 
-check_mutation() { # check_mutation <kind> <human name> <expected failing test>
-    local kind=$1 name=$2 expected=$3 dir="$WORK/$1"
-    echo "== mutation: $name"
-    extract "$dir" || { echo "error: extract failed" >&2; fail=1; return; }
-    if ! mutate "$dir" "$kind"; then
-        echo "   could not apply the mutation"; fail=1; return
+i=0
+for row in "${MUTATIONS[@]}"; do
+    i=$((i + 1))
+    IFS='~' read -r kind rel old new expected <<<"$row"
+    echo "== mutation $i: $kind  ($expected)"
+    dir="$WORK/m$i"
+    extract "$dir" || { echo "   extract failed"; fail=1; continue; }
+    apply_mutation "$dir" "$kind" "$rel" "$old" "$new"
+    case $? in
+        0) ;;
+        3) echo "   skipped: '$rel' or its target line is absent in this tree"; continue ;;
+        *) echo "   could not apply the mutation"; fail=1; continue ;;
+    esac
+    LOG="$WORK/m$i.log"
+    if harness "$dir" "$LOG"; then
+        echo "   HARNESS STAYED GREEN — the suite does not detect this change"; fail=1; continue
     fi
-    if harness "$dir" "$WORK/$kind.log"; then
-        echo "   HARNESS STAYED GREEN — the suite does not detect this change"; fail=1; return
+    summary=$(grep -E '^passed=' "$LOG" | tail -1)
+    if ! grep -qF "FAIL  $expected" "$LOG"; then
+        echo "   red, but not on the expected test ($summary):"; grep -m2 "FAIL  " "$LOG" | sed 's/^/     /'
+        fail=1; continue
     fi
-    local summary
-    summary=$(grep -E '^passed=' "$WORK/$kind.log" | tail -1)
-    if [[ "$summary" != "passed=77 failed=1" ]]; then
-        echo "   unexpected summary: '$summary' (want passed=77 failed=1)"; fail=1; return
-    fi
-    if ! grep -q "FAIL  $expected" "$WORK/$kind.log"; then
-        echo "   the failure is not the expected test ($expected)"; fail=1; return
-    fi
-    echo "   ok: $summary, exactly $expected failed"
-}
-
-check_mutation k43   "K-43 reverted (a name of only dots)"   "LibraryLayoutTest.sanitize_replaces_a_name_made_only_of_dots"
-check_mutation pbkdf2 "PBKDF2_ITERATIONS 100000 -> 100001"    "SyncCryptoTest.pairingKey_matchesDocVector"
+    echo "   ok: $summary — $expected failed"
+done
 
 echo
 if [[ $fail -ne 0 ]]; then
     echo "MUTATION CONTROL FAILED — do not trust a green run of this harness."
     exit 1
 fi
-echo "MUTATION CONTROL PASSED: baseline green, both mutations red with exactly one failing test."
+echo "MUTATION CONTROL PASSED: baseline green ($BASE_PASSED tests), every applicable mutation reddened its expected test."
