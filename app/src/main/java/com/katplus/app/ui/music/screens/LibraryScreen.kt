@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.katplus.app.data.gdrive.LockState
+import com.katplus.app.data.storage.StorageAccess
 import com.katplus.app.ui.music.MusicViewModel
 import com.katplus.app.ui.music.sharedMusicViewModel
 import com.katplus.app.ui.music.components.PullToRefreshBox
@@ -55,6 +56,47 @@ import com.katplus.app.ui.theme.Pink
 import com.katplus.app.ui.theme.Void
 import com.katplus.app.ui.theme.White
 import com.vkontakte.music.BuildConfig
+
+/**
+ * K-12 — returns a callback that obtains write access to `/sdcard/EMO` the way
+ * the running device actually allows it:
+ *
+ *  * **API 24–29** — `WRITE_EXTERNAL_STORAGE` is a dangerous runtime permission,
+ *    so show the system dialog. The pre-K-12 build never asked for it and
+ *    `hasPermission()` simply returned `true`, which is why `/sdcard/EMO` was
+ *    never created on Android 7–10 and every track landed in the internal cache.
+ *  * **API 30+** — `MANAGE_EXTERNAL_STORAGE` is a special permission with no
+ *    dialog; only the "All files access" settings screen can grant it.
+ *  * **Permanently denied** — the system stops showing the dialog, so fall back
+ *    to the app's settings page instead of a no-op request.
+ *
+ * The outcome comes back through `ActivityResultContracts.RequestPermission` →
+ * [MusicViewModel.onStoragePermissionResult], which re-runs the idempotent
+ * migration so anything already cached internally moves into the visible tree.
+ */
+@Composable
+private fun rememberStorageAccessRequester(viewModel: MusicViewModel): () -> Unit {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean -> viewModel.onStoragePermissionResult(granted) }
+
+    return {
+        val activity = context as? android.app.Activity
+        val rationale = activity != null && androidx.core.app.ActivityCompat
+            .shouldShowRequestPermissionRationale(activity, StorageAccess.LEGACY_PERMISSION)
+        when (viewModel.storageAccessAction(rationale)) {
+            StorageAccess.Action.GRANTED -> viewModel.refreshStoragePermission()
+            StorageAccess.Action.ASK_RUNTIME -> {
+                viewModel.markStorageRuntimeRequested()
+                launcher.launch(StorageAccess.LEGACY_PERMISSION)
+            }
+            StorageAccess.Action.OPEN_SETTINGS ->
+                runCatching { context.startActivity(viewModel.requestExternalStoragePermissionIntent()) }
+                    .onFailure { /* activity missing / screen unavailable — nothing else to try */ }
+        }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -84,6 +126,9 @@ fun LibraryScreen(
     ) { uris: List<android.net.Uri> ->
         if (uris.isNotEmpty()) viewModel.importLocalTracks(uris)
     }
+
+    // K-12 — how to get write access to /sdcard/EMO on this device.
+    val requestStorageAccess = rememberStorageAccessRequester(viewModel)
 
     // Snackbar feedback for local import outcome.
     LaunchedEffect(localImportStatus) {
@@ -279,23 +324,30 @@ fun LibraryScreen(
         // the invisible internal cache. Offer to grant the special permission.
         val storagePrompt by viewModel.storagePermissionPrompt.collectAsStateWithLifecycle()
         if (storagePrompt) {
-            val ctx = androidx.compose.ui.platform.LocalContext.current
             AlertDialog(
                 onDismissRequest = { viewModel.dismissStoragePermissionPrompt() },
                 containerColor = Layer,
                 title = { Text("Нужен доступ к файлам", color = White, fontWeight = FontWeight.Bold) },
                 text = {
+                    // K-12: the wording has to match the model — on API 24–29
+                    // this is a plain runtime permission, not "All files access".
                     Text(
-                        "Чтобы треки скачивались в видимую папку /sdcard/EMO/, включите «Доступ ко всем файлам». " +
-                        "Без него папка не создаётся, а треки уходят во внутренний кэш и пропадают при его очистке. " +
-                        "После выдачи доступа уже скачанное перенесётся в EMO автоматически.",
+                        if (viewModel.storagePermissionNeedsRuntimeDialog) {
+                            "Чтобы треки скачивались в видимую папку /sdcard/EMO/, разрешите приложению доступ к памяти. " +
+                                "Без него папка не создаётся, а треки уходят во внутренний кэш и пропадают при его очистке. " +
+                                "После выдачи доступа уже скачанное перенесётся в EMO автоматически."
+                        } else {
+                            "Чтобы треки скачивались в видимую папку /sdcard/EMO/, включите «Доступ ко всем файлам». " +
+                                "Без него папка не создаётся, а треки уходят во внутренний кэш и пропадают при его очистке. " +
+                                "После выдачи доступа уже скачанное перенесётся в EMO автоматически."
+                        },
                         color = Gray
                     )
                 },
                 confirmButton = {
                     TextButton(onClick = {
                         viewModel.dismissStoragePermissionPrompt()
-                        runCatching { ctx.startActivity(viewModel.requestExternalStoragePermissionIntent()) }
+                        requestStorageAccess()
                     }) { Text("Выдать доступ", color = Blush) }
                 },
                 dismissButton = {
@@ -627,6 +679,8 @@ private fun SettingsDialog(
                         Text(
                             text = if (storageReady) {
                                 "Файлы хранятся в /sdcard/EMO/. Доступ есть."
+                            } else if (viewModel.storagePermissionNeedsRuntimeDialog) {
+                                "Нужно разрешить доступ к памяти, чтобы кэш виделся в файловом менеджере."
                             } else {
                                 "Нужно разрешить доступ ко всем файлам, чтобы кэш виделся в файловом менеджере."
                             },
@@ -651,12 +705,9 @@ private fun SettingsDialog(
                         }
                     }
                     if (!storageReady) {
-                        TextButton(onClick = {
-                            // Returns an Intent — launch from the Compose context.
-                            try {
-                                context.startActivity(viewModel.requestExternalStoragePermissionIntent())
-                            } catch (_: Exception) { /* user cancelled / unsupported */ }
-                        }) {
+                        // K-12: runtime dialog on API 24–29, settings screen otherwise.
+                        val requestStorageAccess = rememberStorageAccessRequester(viewModel)
+                        TextButton(onClick = { requestStorageAccess() }) {
                             Text("Разрешить", color = Blush)
                         }
                     } else {

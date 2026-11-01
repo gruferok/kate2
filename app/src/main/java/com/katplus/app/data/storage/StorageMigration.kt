@@ -1446,7 +1446,21 @@ class StorageMigration @Inject constructor(
         val cache = MusicCacheManager.getCache(context)
         val spans = cache.getCachedSpans(trackId).sortedBy { it.position }
         if (spans.isEmpty()) return@withContext null
-        val totalBytes = spans.sumOf { it.length }
+        // K-09a: only a contiguous, file-backed, fully written span list may be
+        // concatenated. Sorting and summing was not enough: a hole between two
+        // spans produces a byte stream that is wrong from the hole onwards while
+        // the size still looks plausible, and a truncated span file yields a
+        // short result. The old code published that result and immediately
+        // called removeSpan() — deleting the only remaining copy of the bytes.
+        val fill = CacheStitch.plan(spans.map { CacheStitch.Span(it.position, it.length, it.file?.length()) })
+        if (!fill.complete) {
+            appLogger.w(
+                TAG,
+                "movePoolFile: spans for $trackId are not stitchable (${fill.describe()}) — cache left untouched"
+            )
+            return@withContext null
+        }
+        val totalBytes = fill.totalBytes
         if (totalBytes < MIN_BYTES) {
             appLogger.w(TAG, "movePoolFile: too few bytes for $trackId ($totalBytes), skipping")
             return@withContext null
@@ -1470,21 +1484,33 @@ class StorageMigration @Inject constructor(
         val destPart = File(dest.parentFile, "${dest.name}.part")
         runCatching { if (destPart.exists()) destPart.delete() }
         try {
+            var written = 0L
             java.io.FileOutputStream(destPart).use { fos ->
                 val out = java.io.BufferedOutputStream(fos, 64 * 1024)
                 for (span in spans) {
-                    val file = span.file ?: continue
-                    file.inputStream().use { it.copyTo(out) }
+                    // `?: continue` (pre-K-09) silently dropped a hole's worth of
+                    // bytes and still published the file. Bail out instead — the
+                    // catch keeps the spans, so nothing is lost.
+                    val file = span.file ?: error("span at ${span.position} lost its file")
+                    written += file.inputStream().use { it.copyTo(out) }
                 }
                 out.flush()
             }
+            // Validate the artifact itself: ENOSPC can cut a copy short without
+            // throwing, and this method's failure mode must never be "publish a
+            // truncated track".
             syncBestEffort(destPart)
+            val published = destPart.length()
+            if (!CacheStitch.accepts(fill, published) || written != fill.totalBytes) {
+                error("stitched $written bytes, published $published, expected ${fill.totalBytes}")
+            }
             if (!destPart.renameTo(dest)) error("could not publish ${destPart.name}")
-            // Drop bytes from SimpleCache now that they've moved to EMO.
+            // Drop bytes from SimpleCache only now that the copy is on disk and
+            // verified. Before K-09a this ran before any length check.
             spans.forEach { runCatching { cache.removeSpan(it) } }
             dest
         } catch (e: Exception) {
-            appLogger.w(TAG, "movePoolFile: write failed for $trackId", e)
+            appLogger.w(TAG, "movePoolFile: write failed for $trackId — cache left untouched", e)
             runCatching { destPart.delete() }
             null
         }
@@ -2353,12 +2379,25 @@ class StorageMigration @Inject constructor(
     private fun readCacheKeyBytes(cache: androidx.media3.datasource.cache.Cache, key: String): ByteArray? {
         val spans = cache.getCachedSpans(key).sortedBy { it.position }
         if (spans.isEmpty()) return null
-        val total = spans.sumOf { it.length }
-        if (total <= 0L || total > 200L * 1024 * 1024) return null  // 200MB sanity cap
-        val out = java.io.ByteArrayOutputStream(total.toInt())
+        // K-09b: same continuity rule as movePoolFile. A truncated segment used
+        // to come back as a short-but-non-null ByteArray, so callers treated a
+        // half-downloaded HLS segment (or a partial .ts playlist chunk) as a
+        // valid one and wrote it into the ported track.
+        val fill = CacheStitch.plan(spans.map { CacheStitch.Span(it.position, it.length, it.file?.length()) })
+        if (!fill.complete) {
+            appLogger.w(TAG, "readCacheKeyBytes: $key is not stitchable (${fill.describe()})")
+            return null
+        }
+        if (fill.totalBytes > 200L * 1024 * 1024) return null  // 200MB sanity cap
+        val out = java.io.ByteArrayOutputStream(fill.totalBytes.toInt())
+        var written = 0L
         for (span in spans) {
             val f = span.file ?: return null
-            f.inputStream().use { it.copyTo(out) }
+            written += f.inputStream().use { it.copyTo(out) }
+        }
+        if (!CacheStitch.accepts(fill, written)) {
+            appLogger.w(TAG, "readCacheKeyBytes: $key assembled $written of ${fill.totalBytes} bytes")
+            return null
         }
         return out.toByteArray()
     }

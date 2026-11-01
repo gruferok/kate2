@@ -14,6 +14,7 @@ import com.katplus.app.data.local.entity.DownloadQueueEntity
 import com.katplus.app.data.local.entity.DownloadStatus
 import com.katplus.app.data.remote.model.TrackObject
 import com.katplus.app.data.repository.MusicRepository
+import com.katplus.app.data.storage.CacheStitch
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -684,11 +685,19 @@ class DownloadManager @Inject constructor(
                 // No storage permission: keep the legacy SimpleCache path so
                 // playback still works; honesty validation happens at play time.
                 if (isHls) downloadHls(trackId, freshUrl) else downloadProgressive(trackId, freshUrl)
-                val n = if (isHls) -1L else withContext(Dispatchers.IO) {
-                    MusicCacheManager.getCache(context).getCachedSpans(trackId).sumOf { it.length }
+                // K-50: size alone is not evidence of a complete download — a
+                // hole between spans keeps the total high while the bytes after
+                // it are missing. Require a contiguous, fully written span list
+                // before the row is flagged as cached.
+                val fill = if (isHls) null else withContext(Dispatchers.IO) {
+                    val spans = MusicCacheManager.getCache(context).getCachedSpans(trackId)
+                    CacheStitch.plan(spans.map { CacheStitch.Span(it.position, it.length, it.file?.length()) })
                 }
-                if (!isHls && n < MIN_FILE_SIZE_BYTES) {
-                    throw IOException("Download incomplete for $trackId: only ${n}B in SimpleCache. Will retry.")
+                if (fill != null && (!fill.complete || fill.totalBytes < MIN_FILE_SIZE_BYTES)) {
+                    throw IOException(
+                        "Download incomplete for $trackId: ${fill.totalBytes}B in SimpleCache " +
+                            "(${fill.describe()}). Will retry."
+                    )
                 }
                 markTrackCached(trackId, localPath = freshUrl)
             } else {

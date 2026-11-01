@@ -35,8 +35,14 @@
          `dataExtractionRules` (API 31+) expects <data-extraction-rules>.
          Pointing both at one file meant the modern path failed to parse and
          silently excluded nothing. Keep the two files' lists identical. -->
+    <!-- K-12: on Android 10 (API 29) with targetSdk 34 the framework enforces
+         scoped storage, so WRITE_EXTERNAL_STORAGE alone can no longer create
+         /sdcard/EMO even when granted. This opt-out is honoured by Android 10
+         and ignored from Android 11 up, where MANAGE_EXTERNAL_STORAGE above
+         takes over. -->
     <application
         android:name="com.katplus.app.App"
+        android:requestLegacyExternalStorage="true"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"

@@ -3,6 +3,7 @@ package com.katplus.app.data.cache
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
 import com.katplus.app.data.local.dao.TrackDao
+import com.katplus.app.data.storage.CacheStitch
 import com.katplus.app.data.local.entity.TrackEntity
 import com.katplus.app.data.log.AppLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -82,7 +83,20 @@ class CacheRecovery @Inject constructor(
                     // `<digits-or-minus><digits>_<digits>` (owner_id_audio_id).
                     if (!VK_TRACK_ID_PATTERN.matches(key)) continue
                     val cachedSpans = cache.getCachedSpans(key)
-                    val totalBytes = cachedSpans.sumOf { it.length }
+                    // K-50 (same class as K-09a): the sum of span lengths says
+                    // nothing about whether the spans are contiguous. A download
+                    // interrupted after 20% and resumed at 60% has plenty of
+                    // bytes and a hole in the middle; marking that row
+                    // isCached=true is a permanent lie — it survives restarts and
+                    // fails the moment the user goes offline.
+                    val fill = CacheStitch.plan(
+                        cachedSpans.map { CacheStitch.Span(it.position, it.length, it.file?.length()) }
+                    )
+                    val totalBytes = fill.totalBytes
+                    if (!fill.complete) {
+                        appLogger.w(TAG, "skipping key=$key: spans not contiguous (${fill.describe()})")
+                        continue
+                    }
                     if (totalBytes < MIN_RECOVERY_BYTES) {
                         // Incomplete download (< MIN_RECOVERY_BYTES). Setting isCached=true
                         // on a partial download would show a "cached" indicator that fails

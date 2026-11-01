@@ -2,6 +2,7 @@ package com.katplus.app.data.storage
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -41,6 +42,9 @@ class ExternalStorageManager @Inject constructor(
     /** Root of the user-visible cache tree. */
     val rootDir: File get() = File(Environment.getExternalStorageDirectory(), "EMO")
 
+    /** K-12: tiny private prefs, only the "runtime dialog was shown" flag. */
+    private val prefs by lazy { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+
     /** The single place actual audio bytes live. */
     val audioPoolDir: File get() = File(rootDir, "_audio")
 
@@ -60,18 +64,70 @@ class ExternalStorageManager @Inject constructor(
     val stagingDir: File get() = File(rootDir, ".staging")
 
     /**
-     * True if the app currently has the permission needed to write under
-     * `/sdcard/EMO/`. On API 30+ this is MANAGE_EXTERNAL_STORAGE; on older
-     * versions we assume the install-time WRITE_EXTERNAL_STORAGE grant.
+     * K-12 — the two grants the app can be handed, observed separately.
+     *
+     * `Environment.isExternalStorageManager()` is API 30+ and throws
+     * `NoSuchMethodError` below it, so each side is only queried on the API
+     * levels where it exists.
      */
-    fun hasPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else {
-            // Legacy permission, granted at install time on API < 30
-            true
-        }
+    private fun allFilesGranted(): Boolean =
+        StorageAccess.usesAllFilesAccess(Build.VERSION.SDK_INT) && Environment.isExternalStorageManager()
+
+    private fun legacyGranted(): Boolean =
+        !StorageAccess.usesAllFilesAccess(Build.VERSION.SDK_INT) &&
+            context.checkSelfPermission(StorageAccess.LEGACY_PERMISSION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /**
+     * True if the app currently has the permission needed to write under
+     * `/sdcard/EMO/`.
+     *
+     * **K-12 fix.** Up to V16 this answered `true` on every API < 30 with the
+     * comment "Legacy permission, granted at install time" — wrong since API 23:
+     * `WRITE_EXTERNAL_STORAGE` is a *dangerous* runtime permission, so on an
+     * Android 7–10 device that never showed the dialog every `mkdirs()` under
+     * `/sdcard/EMO` failed while this method claimed storage was ready. The
+     * whole external tree silently degraded to the invisible internal cache.
+     * Now it reports the actual grant; the UI asks for it (see [accessAction]).
+     */
+    fun hasPermission(): Boolean = StorageAccess.decide(
+        sdkInt = Build.VERSION.SDK_INT,
+        legacyGranted = legacyGranted(),
+        allFilesGranted = allFilesGranted(),
+        runtimeAsked = wasRuntimeRequested(),
+        showRationale = false
+    ) == StorageAccess.Action.GRANTED
+
+    /**
+     * What the UI should do to obtain the grant on *this* device: ask the
+     * runtime dialog (API 24–29, first attempts) or open the matching settings
+     * screen (API 30+, or a "don't ask again" denial).
+     *
+     * @param showRationale pass `ActivityCompat.shouldShowRequestPermissionRationale`
+     *   from the Activity — only meaningful on API 24–29.
+     */
+    fun accessAction(showRationale: Boolean): StorageAccess.Action = StorageAccess.decide(
+        sdkInt = Build.VERSION.SDK_INT,
+        legacyGranted = legacyGranted(),
+        allFilesGranted = allFilesGranted(),
+        runtimeAsked = wasRuntimeRequested(),
+        showRationale = showRationale
+    )
+
+    /** True when the OS can show a runtime dialog for storage (API 24–29). */
+    fun canRequestAtRuntime(): Boolean = StorageAccess.canAskAtRuntime(Build.VERSION.SDK_INT)
+
+    /**
+     * Remember that the runtime dialog was shown at least once. Persisted
+     * because the *only* way to tell "never asked" from "checked don't ask
+     * again" is our own memory — `shouldShowRequestPermissionRationale` returns
+     * false in both cases once the request has been consumed by a denial.
+     */
+    fun markRuntimeRequested() {
+        prefs.edit().putBoolean(KEY_RUNTIME_REQUESTED, true).apply()
     }
+
+    private fun wasRuntimeRequested(): Boolean = prefs.getBoolean(KEY_RUNTIME_REQUESTED, false)
 
     /**
      * Intent that opens the system settings screen where the user can grant
@@ -302,5 +358,9 @@ class ExternalStorageManager @Inject constructor(
 
     private companion object {
         const val TAG = "ExternalStorageManager"
+
+        /** K-12 bookkeeping; deliberately separate from the app's main prefs. */
+        const val PREFS_NAME = "storage_access"
+        const val KEY_RUNTIME_REQUESTED = "legacy_storage_runtime_requested"
     }
 }

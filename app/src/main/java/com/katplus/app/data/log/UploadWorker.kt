@@ -39,8 +39,6 @@ class UploadWorker @Inject constructor(
         private const val MAX_PAYLOAD_BYTES = 1_048_576 // 1 MB
         private const val TRUNCATE_MARKER = "\n--- truncated ---\n"
 
-        private val VK_TOKEN_REGEX = Regex("""vk1\.a\.[A-Za-z0-9_\-]+""")
-        private val ACCESS_TOKEN_REGEX = Regex("""access_token=[^&\s]+""")
 
         /** Exponential backoff schedule in milliseconds: 1m, 2m, 5m, 10m, 30m, 1h, 6h, 24h */
         private val BACKOFF_MS = longArrayOf(
@@ -57,11 +55,12 @@ class UploadWorker @Inject constructor(
         fun backoffForAttempt(attemptCount: Int): Long =
             BACKOFF_MS.getOrElse(attemptCount) { BACKOFF_MS.last() }
 
-        fun redact(text: String): String {
-            var r = VK_TOKEN_REGEX.replace(text, "vk1.a.[REDACTED]")
-            r = ACCESS_TOKEN_REGEX.replace(r, "access_token=[REDACTED]")
-            return r
-        }
+        /**
+         * K-13: one rule set for the whole app ([LogRedaction]) instead of two
+         * ad-hoc regexes here. The file is already redacted on write, but the
+         * upload path also sees logs the user pasted or that predate the fix.
+         */
+        fun redact(text: String): String = LogRedaction.redact(text)
 
         fun trimPayload(content: String): String {
             val bytes = content.toByteArray(Charsets.UTF_8)
