@@ -106,15 +106,49 @@ jobs:
       - name: Compile Kotlin (debug)
         run: ./gradlew :app:compileDebugKotlin --stacktrace
 
-      # K-30: the Room processor exported app/schemas/**. If the schema is
-      # committed, it must match the codegen output byte for byte; the schema
-      # identityHash goes into the annotations for quick eyeballing.
+      # K-30: the Room processor must export app/schemas/**. Until the schema is
+      # committed, dump the generated JSON + diagnostics into one PR comment
+      # (edited in place on every push) so it can be picked up and committed.
+      - name: Room schema harvest (PR comment)
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          {
+            echo "<!-- room-schema-harvest -->"
+            echo "## Room schema harvest (K-30)"
+            echo '```'
+            echo "== ls app/schemas =="
+            ls -laR app/schemas 2>&1 | head -30
+            echo "== ls schemas (repo root) =="
+            ls -laR schemas 2>&1 | head -15
+            echo "== schema-like json anywhere =="
+            find . -name '*.json' -not -path './.git/*' 2>/dev/null | grep -iE 'schemas|AppDatabase' | head -10
+            echo "== json under app/build (first 10) =="
+            find app/build -name '*.json' 2>/dev/null | head -10
+            echo '```'
+            JSON=$(find app/schemas schemas -name '*.json' 2>/dev/null | sort | head -1)
+            if [ -n "$JSON" ]; then
+              echo "Room schema export — commit this as \`$JSON\`:"
+              echo '```json'
+              cat "$JSON"
+              echo '```'
+            else
+              echo "**No schema JSON found** — see the listings above."
+            fi
+          } > /tmp/schema-comment.md
+          gh pr comment ${{ github.event.pull_request.number }} --edit-last --body-file /tmp/schema-comment.md \
+            || gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/schema-comment.md
+
+      # K-30 gate: when app/schemas is committed it must match the Room codegen
+      # output byte for byte; the identityHash goes into the step summary.
       - name: Room schema gate (K-30)
         run: |
           set -euo pipefail
           SCHEMA_DIR=app/schemas
           if [ ! -d "$SCHEMA_DIR" ]; then
-            echo "::error::K-30: Room exported no schema — check exportSchema + ksp room.schemaLocation"
+            echo "::error::K-30: Room exported no schema — check exportSchema + ksp room.schemaLocation (listings are in the PR comment)"
             exit 1
           fi
           for f in $(find "$SCHEMA_DIR" -name '*.json' | sort); do
@@ -130,25 +164,6 @@ jobs:
           else
             echo "::notice::K-30: schema not committed yet — see the PR comment for its content"
           fi
-
-      # K-30 harvest: until app/schemas is committed, dump the generated JSON into
-      # one PR comment (edited in place on every push) so it can be committed.
-      - name: Room schema harvest (PR comment)
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          JSON=$(find app/schemas -name '*.json' | sort | head -1)
-          {
-            echo "<!-- room-schema-harvest -->"
-            echo "Room schema export (commit this as \`$JSON\`):"
-            echo '```json'
-            cat "$JSON"
-            echo '```'
-          } > /tmp/schema-comment.md
-          gh pr comment ${{ github.event.pull_request.number }} --edit-last --body-file /tmp/schema-comment.md \
-            || gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/schema-comment.md
 
       # 2. JVM unit tests: app/src/test (junit:junit:4.13.2). One class,
       #    HeadlessQueueLogicTest, needs androidx.media3 on the classpath and so can
@@ -286,11 +301,17 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: native/vk_tls_spoof/go.mod
+          cache-dependency-path: native/vk_tls_spoof/go.sum
 
       - name: go vet + go build
         working-directory: native/vk_tls_spoof
         run: |
           set -euo pipefail
+          # clang, not gcc: the cgo preamble forward-declares go_execute_request
+          # with const params while cgo generates a non-const prototype. The
+          # production build is NDK clang (compile_all.sh) which accepts that as
+          # a warning; gcc 14+ on the runner treats it as an error.
+          export CC=clang
           export CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
           go vet ./...
           go build ./...
