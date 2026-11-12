@@ -103,8 +103,18 @@ jobs:
 
       # 1. Compile everything the app is made of, including KSP (Hilt + Room) and
       #    the Compose compiler. This is the step that catches most regressions.
+      #    Output is saved to /tmp/compile-debug.log so the failure-tail comment
+      #    can show the compiler errors (job-log download is unreliable here).
       - name: Compile Kotlin (debug)
-        run: ./gradlew :app:compileDebugKotlin --stacktrace
+        run: |
+          set +e
+          ./gradlew :app:compileDebugKotlin --stacktrace > /tmp/compile-debug.log 2>&1
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
+            grep -E "^e: |error: " /tmp/compile-debug.log | head -30 | sed 's/^/::error::/' || true
+          fi
+          tail -n 40 /tmp/compile-debug.log
+          exit "$RC"
 
       # K-30: the Room processor must export app/schemas/**. Until the schema is
       # committed, dump the generated JSON + diagnostics into one PR comment
@@ -294,6 +304,7 @@ jobs:
             echo "<!-- build-log-tail -->"
             echo "## Build failure log tail"
             echo '```'
+            tail -80 /tmp/compile-debug.log 2>/dev/null
             tail -120 /tmp/assemble-release.log 2>/dev/null
             tail -60 /tmp/assemble-debug.log 2>/dev/null
             cat /tmp/schema-diff.log 2>/dev/null
