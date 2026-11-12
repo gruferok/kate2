@@ -2,7 +2,7 @@ package com.katplus.app.data.remote
 
 import android.util.Log
 import com.google.gson.Gson
-import com.katplus.app.BuildConfig
+import com.vkontakte.music.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
