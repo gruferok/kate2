@@ -39,8 +39,8 @@ class UploadWorker @Inject constructor(
         private const val MAX_PAYLOAD_BYTES = 1_048_576 // 1 MB
         private const val TRUNCATE_MARKER = "\n--- truncated ---\n"
 
-        private val VK_TOKEN_REGEX = Regex("""vk1\.a\.[A-Za-z0-9_\-]+""")
-        private val ACCESS_TOKEN_REGEX = Regex("""access_token=[^&\s]+""")
+        // K-13: the redaction pattern set lives in LogRedactor so the write
+        // path (AppLogger) and the upload path share one implementation.
 
         /** Exponential backoff schedule in milliseconds: 1m, 2m, 5m, 10m, 30m, 1h, 6h, 24h */
         private val BACKOFF_MS = longArrayOf(
@@ -57,11 +57,7 @@ class UploadWorker @Inject constructor(
         fun backoffForAttempt(attemptCount: Int): Long =
             BACKOFF_MS.getOrElse(attemptCount) { BACKOFF_MS.last() }
 
-        fun redact(text: String): String {
-            var r = VK_TOKEN_REGEX.replace(text, "vk1.a.[REDACTED]")
-            r = ACCESS_TOKEN_REGEX.replace(r, "access_token=[REDACTED]")
-            return r
-        }
+        fun redact(text: String): String = LogRedactor.redact(text)
 
         fun trimPayload(content: String): String {
             val bytes = content.toByteArray(Charsets.UTF_8)

@@ -1,20 +1,29 @@
-JVM test harness — 2026-10-28T11:28:22Z
-kotlinc: info: kotlinc-jvm 2.4.21 (JRE 21.0.8+9-LTS)
-java   : openjdk version "21.0.8" 2025-07-15 LTS
-module : cb3756b
+JVM test harness — 2026-11-12T12:08:36Z
+kotlinc: info: kotlinc-jvm 2.4.21 (JRE 25.0.2+10-LTS)
+java   : openjdk version "25.0.2" 2026-01-20 LTS
+module : 0a7beb1
 
 == 1/4 local dependencies
   coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
   provenance -> /home/user/kate2/rev/tools/jvm/libs/PROVENANCE.txt
 
-== 2/4 compiling 19 production files + 8 test classes
-  ok: 145 classes
+== 2/4 compiling 21 production files + 10 test classes
+  ok: 149 classes
 
 == 3/4 gson compat vs gson's own tokenizer
 gson compat self-test: checks=78 differences=0
 RESULT: MATCHES REAL GSON TOKENIZER
 
 == 4/4 project unit tests
+  PASS  LogRedactorTest.bearerIsRedacted
+  PASS  LogRedactorTest.emptyStringPassesThrough
+  PASS  LogRedactorTest.formHeaderAndCookiePairsAreRedacted
+  PASS  LogRedactorTest.jsonPairsAreRedacted
+  PASS  LogRedactorTest.nonSecretsSurviveUntouched
+  PASS  LogRedactorTest.queryPairsAreRedacted
+  PASS  LogRedactorTest.redactionIsIdempotent
+  PASS  LogRedactorTest.stackTraceStyleLineIsRedacted
+  PASS  LogRedactorTest.vkTokenShapeIsRedactedAnywhere
   PASS  LibraryMergeTest.complete refresh drops VK rows no longer on VK and takes VK order
   PASS  LibraryMergeTest.duplicates are collapsed so positions stay unique
   PASS  LibraryMergeTest.empty library takes the VK list as is
@@ -36,6 +45,12 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  PageCursorTest.sweep that reached the total is complete
   PASS  PageCursorTest.without a total a full page keeps going
   PASS  PageCursorTest.without a total a short page is the end
+  PASS  VkApiRequestTest.endpoint_hasNoQueryString
+  PASS  VkApiRequestTest.formParams_callerSuppliedVersionWins
+  PASS  VkApiRequestTest.formParams_signsBeforeSigJoins_andEverythingGoesToTheBody
+  PASS  VkApiRequestTest.signParams_isOrderInsensitive
+  PASS  VkApiRequestTest.signParams_matchesReferenceVector
+  PASS  VkApiRequestTest.signParams_usesRawUnencodedValues
   PASS  VkCatalogParserTest.artist photo picks smallest rendition at least 300px
   PASS  VkCatalogParserTest.default section blocks resolve with header titles and show-all ids
   PASS  VkCatalogParserTest.followed playlist resolves to original owner and thumbs cover
@@ -94,7 +109,7 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SyncCryptoTest.proofs_matchDocVector
   PASS  SyncCryptoTest.salt_isOrderedByIdButNoncesKeepRoleOrder
 
-passed=78 failed=0
+passed=93 failed=0
 RESULT: OK
 
 == summary

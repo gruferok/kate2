@@ -37,6 +37,11 @@ decompiled_java/
 decompiled_res/
 vk_decompiled/
 
+# --- Delivery artifacts (K-01) -----------------------------------------------
+# Shipped binaries (APK / EMO.exe) belong in GitHub Releases, never in git.
+# They carried the live GDrive bootstrap pointer and a debug-signed APK.
+/delivery/
+
 # --- Local archives / backups ------------------------------------------------
 # GitHub rejects files > 100 MB; project snapshots never belong in history.
 /*.zip

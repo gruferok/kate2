@@ -34,8 +34,9 @@ import kotlin.concurrent.write
  *  - Survive app restart so the user can collect crash/error context for us.
  *  - Never block the UI: writes go through a [Channel] consumed on a single
  *    background coroutine.
- *  - Keep token strings out of the log — call sites are expected to redact
- *    sensitive fields before passing them in.
+ *  - Keep token strings out of the log — K-13: every line is centrally
+ *    redacted via [LogRedactor] on the way in (call-site redaction is a
+ *    courtesy, not the safety net).
  */
 @Singleton
 class AppLogger @Inject constructor(
@@ -99,14 +100,21 @@ class AppLogger @Inject constructor(
     fun shareableFile(): File = logFile
 
     private fun enqueue(level: String, tag: String, message: String, t: Throwable?) {
+        // K-13: redact at the write path. The on-device file, the logcat
+        // mirror and the onError auto-ship hook all flow through here, so one
+        // guard covers every reader. UploadWorker.redact re-redacts at send
+        // time (K-13b) for rows written before this guard existed.
+        val safeMessage = LogRedactor.redact(message)
         // Always mirror to logcat too — easier to diagnose during dev.
         when (level) {
-            "D" -> Log.d(tag, message)
-            "I" -> Log.i(tag, message)
-            "W" -> Log.w(tag, message, t)
-            "E" -> Log.e(tag, message, t)
+            "D" -> Log.d(tag, safeMessage)
+            "I" -> Log.i(tag, safeMessage)
+            "W" -> Log.w(tag, safeMessage, t)
+            "E" -> Log.e(tag, safeMessage, t)
         }
-        val line = buildString {
+        // The throwable's stack trace can echo a signed URL in its message
+        // line, so redact the assembled line, not just the message.
+        val line = LogRedactor.redact(buildString {
             append(timestampFmt.get()!!.format(Date()))
             append(' ').append(level)
             append(' ').append(tag).append(": ")
@@ -118,7 +126,7 @@ class AppLogger @Inject constructor(
                 append(sw.toString().trimEnd())
             }
             append('\n')
-        }
+        })
         // trySend is non-blocking; the channel is unlimited so it should never fail.
         pending.trySend(line)
         // Fire onError on both E and W. Most of the genuinely-interesting
@@ -128,7 +136,7 @@ class AppLogger @Inject constructor(
         // collapses a flurry of consecutive failures into a single upload.
         if (level == "E" || level == "W") {
             try {
-                onError?.invoke(tag, message, t)
+                onError?.invoke(tag, safeMessage, t)
             } catch (_: Throwable) { /* never let the hook crash the logger */ }
         }
     }

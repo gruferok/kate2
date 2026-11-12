@@ -2,6 +2,7 @@ package com.katplus.app.data.remote
 
 import android.util.Log
 import com.google.gson.Gson
+import com.katplus.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -10,11 +11,16 @@ class NativeVkClient {
     private val gson = Gson()
 
     init {
-        try {
-            System.loadLibrary("vk_tls_spoof")
-            Log.d(TAG, "Native library libvk_tls_spoof.so loaded successfully")
-        } catch (e: UnsatisfiedLinkError) {
-            Log.e(TAG, "Failed to load native library libvk_tls_spoof.so: ${e.message}")
+        // K-11: the spoofing .so is excluded from the APK by default
+        // (-PincludeTlsSpoof=true opts in). Skip loading entirely when the
+        // build did not package it — and still survive a stripped package.
+        if (BuildConfig.INCLUDE_TLS_SPOOF) {
+            try {
+                System.loadLibrary("vk_tls_spoof")
+                Log.d(TAG, "Native library libvk_tls_spoof.so loaded successfully")
+            } catch (e: UnsatisfiedLinkError) {
+                Log.e(TAG, "Failed to load native library libvk_tls_spoof.so: ${e.message}")
+            }
         }
     }
 
@@ -46,6 +52,11 @@ class NativeVkClient {
             // The native Go engine returns a JSON string like {"status": 200, "body": "..."}
             // We need to parse this to extract the actual response body.
             parseNativeResponse(result)
+        } catch (e: UnsatisfiedLinkError) {
+            // K-11: the library is not packaged in default builds; an external
+            // native call without it throws an Error, not an Exception.
+            Log.e(TAG, "vk_tls_spoof not present in this build (K-11)")
+            null
         } catch (e: Exception) {
             Log.e(TAG, "Error performing native request: ${e.message}")
             null

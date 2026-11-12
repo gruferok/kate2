@@ -5,7 +5,8 @@
 # so `./gradlew :app:testDebugUnitTest` cannot run here at all (Gradle itself, the
 # Android SDK/NDK, AndroidX, Hilt, coroutines and gson all live behind those hosts).
 # What CAN be done locally is the part of the codebase with no Android dependency:
-# 20 production files plus the 8 test classes that only touch them.
+# the production files with no Android dependency plus the test classes that only
+# touch them (counts are printed at compile time).
 #
 # Everything compiled here is the repository's own source, unmodified. Two small
 # pieces are provided by this harness and are described in rev/report/1_V15.md:
@@ -42,6 +43,7 @@ fi
 
 PROD=(
     app/src/main/java/com/katplus/app/data/eq/EqBand.kt
+    app/src/main/java/com/katplus/app/data/log/LogRedactor.kt
     app/src/main/java/com/katplus/app/data/remote/model/Friend.kt
     app/src/main/java/com/katplus/app/data/remote/model/TrackObject.kt
     app/src/main/java/com/katplus/app/data/repository/Discovery.kt
@@ -49,6 +51,7 @@ PROD=(
     app/src/main/java/com/katplus/app/data/repository/MusicRepository.kt
     app/src/main/java/com/katplus/app/data/repository/PageCursor.kt
     app/src/main/java/com/katplus/app/data/repository/VkApiError.kt
+    app/src/main/java/com/katplus/app/data/repository/VkApiRequest.kt
     app/src/main/java/com/katplus/app/data/repository/VkCatalogParser.kt
     app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt
     app/src/main/java/com/katplus/app/data/storage/Mp3Encoder.kt
@@ -63,8 +66,10 @@ PROD=(
 )
 
 TESTS=(
+    app/src/test/java/com/katplus/app/data/log/LogRedactorTest.kt
     app/src/test/java/com/katplus/app/data/repository/LibraryMergeTest.kt
     app/src/test/java/com/katplus/app/data/repository/PageCursorTest.kt
+    app/src/test/java/com/katplus/app/data/repository/VkApiRequestTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkCatalogParserTest.kt
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
@@ -74,8 +79,10 @@ TESTS=(
 )
 
 TEST_CLASSES=(
+    com.katplus.app.data.log.LogRedactorTest
     com.katplus.app.data.repository.LibraryMergeTest
     com.katplus.app.data.repository.PageCursorTest
+    com.katplus.app.data.repository.VkApiRequestTest
     com.katplus.app.data.repository.VkCatalogParserTest
     com.katplus.app.data.storage.LibraryLayoutTest
     com.katplus.app.service.MediaCommandBusTest

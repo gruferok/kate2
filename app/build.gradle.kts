@@ -6,6 +6,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// K-11: the Go uTLS spoofer ships OFF the APK by default. Its prebuilt
+// libvk_tls_spoof.so (app/src/main/jniLibs/, 23-31 MB across three ABIs) is
+// dead weight — NativeVkClient has zero call sites — and made up ~51% of the
+// shipped APK. The sources and .so files stay in git (a VK TLS-fingerprint
+// crackdown would revive this code); only the packaging is switched. Opt in
+// with `-PincludeTlsSpoof=true` to put the library back into the APK.
+val includeTlsSpoof: Boolean =
+    (project.findProperty("includeTlsSpoof") as? String)?.toBoolean() ?: false
+
 android {
     namespace = "com.vkontakte.music"
     compileSdk = 34
@@ -28,7 +37,8 @@ android {
         manifestPlaceholders["client_id"] = "2274003"
         // `redirect_scheme` was only consumed by the `katplus-auth://` intent
         // filter; that filter is gone (K-03), so the placeholder is gone too.
-        buildConfigField("String", "BASE_URL", "\"http://10.0.2.2:8000/\"")
+        // K-42: the dev leftover BASE_URL=http://10.0.2.2:8000/ is gone too —
+        // no code ever read it, it just shipped as a string in the dex.
         // The bootstrap URL serves GDrive OAuth creds, so it lives OUTSIDE the repo in
         // ~/.gradle/gradle.properties: EMO_BOOTSTRAP_URL=https://drive.google.com/uc?export=download&id=<FILE_ID>
         // Absent (e.g. cloud checkout) -> empty string -> GDrive bootstrap is simply skipped.
@@ -37,6 +47,9 @@ android {
             "EMO_BOOTSTRAP_URL",
             "\"${(project.findProperty("EMO_BOOTSTRAP_URL") as? String) ?: ""}\""
         )
+        // K-11: mirrored for NativeVkClient — it must not call
+        // System.loadLibrary("vk_tls_spoof") when the .so is not packaged.
+        buildConfigField("Boolean", "INCLUDE_TLS_SPOOF", includeTlsSpoof.toString())
 
         // Real devices in use are arm64; armeabi-v7a covers older ARM phones and
         // x86_64 keeps the emulator usable for perf/QA runs. Dropping x86 (32-bit)
@@ -111,6 +124,14 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        // K-11: keep the dormant uTLS spoofer out of the APK unless the build
+        // explicitly opts in (-PincludeTlsSpoof=true). The .so files remain in
+        // the tree; only packaging is affected.
+        if (!includeTlsSpoof) {
+            jniLibs {
+                excludes += "**/libvk_tls_spoof.so"
+            }
         }
     }
 }
