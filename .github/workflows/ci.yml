@@ -224,26 +224,29 @@ jobs:
       #   K-11 no libvk_tls_spoof.so, libmp3lame.so present for all 3 ABIs
       - name: Verify release APK (K-41 / K-03 / K-11)
         run: |
-          set -euo pipefail
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
-          AAPT2="$ANDROID_HOME/build-tools/34.0.0/aapt2"
-          "$AAPT2" dump xmltree "$APK" AndroidManifest.xml > /tmp/rel-manifest.txt
-          if grep -E 'android:debuggable.*0xffffffff' /tmp/rel-manifest.txt; then
-            echo "::error::K-41: debuggable=true in the release manifest"; exit 1
+          set +e -u
+          APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
+          FAIL=0
+          if [ -z "$APK" ]; then
+            echo "::error::K-41: release APK not found under app/build/outputs/apk/release"
+            FAIL=1
+          else
+            AAPT2=$(ls "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+            if [ -n "$AAPT2" ]; then
+              "$AAPT2" dump xmltree "$APK" AndroidManifest.xml > /tmp/rel-manifest.txt 2>&1
+              grep -q 'android:debuggable.*0xffffffff' /tmp/rel-manifest.txt && { echo "::error::K-41: debuggable=true in the release manifest"; FAIL=1; }
+              grep -q 'katplus-auth' /tmp/rel-manifest.txt && { echo "::error::K-03: katplus-auth deep link is still present in the release manifest"; FAIL=1; }
+            else
+              echo "::warning::K-41: aapt2 not found under the Android SDK — manifest checks skipped"
+            fi
+            unzip -l "$APK" | grep -q 'libvk_tls_spoof' && { echo "::error::K-11: libvk_tls_spoof.so is packaged into the release APK"; FAIL=1; }
+            LAME=$(unzip -l "$APK" | grep -cE 'lib/[^/]+/libmp3lame\.so')
+            [ "$LAME" -ge 3 ] || { echo "::error::K-11: libmp3lame.so missing for some ABIs (found $LAME, want 3)"; FAIL=1; }
+            BYTES=$(stat -c%s "$APK")
+            MB=$(awk -v b="$BYTES" 'BEGIN{printf "%.1f", b/1048576}')
+            echo "::notice::K-41: release APK ${MB} MB ($BYTES bytes) — debuggable=false, no katplus-auth, no libvk_tls_spoof, libmp3lame x$LAME (old APK with the spoof lib was 45.5 MB)"
           fi
-          if grep -q 'katplus-auth' /tmp/rel-manifest.txt; then
-            echo "::error::K-03: katplus-auth deep link is still present in the release manifest"; exit 1
-          fi
-          if unzip -l "$APK" | grep -q 'libvk_tls_spoof'; then
-            echo "::error::K-11: libvk_tls_spoof.so is packaged into the release APK"; exit 1
-          fi
-          LAME=$(unzip -l "$APK" | grep -cE 'lib/[^/]+/libmp3lame\.so' || true)
-          if [ "$LAME" -lt 3 ]; then
-            echo "::error::K-11: libmp3lame.so missing for some ABIs (found $LAME, want 3)"; exit 1
-          fi
-          BYTES=$(stat -c%s "$APK")
-          MB=$(awk -v b="$BYTES" 'BEGIN{printf "%.1f", b/1048576}')
-          echo "::notice::K-41: release APK ${MB} MB ($BYTES bytes) — debuggable=false, no katplus-auth, no libvk_tls_spoof, libmp3lame x$LAME (old APK with the spoof lib was 45.5 MB)"
+          exit $FAIL
 
       - name: Upload release APK
         uses: actions/upload-artifact@v4

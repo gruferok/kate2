@@ -33,9 +33,7 @@ import "C"
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -86,8 +84,9 @@ func performRequest(urlStr, method, headersJson, body string) (string, error) {
 				return nil, err
 			}
 			// utls.UClient is a constructor in current utls (v1.x), not a
-			// struct literal — the old composite form predates it.
-			uconn := utls.UClient(conn, &tls.Config{ServerName: u.Hostname()}, utls.HelloChrome_120)
+			// struct literal — the old composite form predates it. It takes
+			// utls.Config (utls's own TLS config type).
+			uconn := utls.UClient(conn, &utls.Config{ServerName: u.Hostname()}, utls.HelloChrome_120)
 			err = uconn.Handshake()
 			if err != nil {
 				conn.Close()
