@@ -113,6 +113,22 @@ object SyncCrypto {
     fun okProof(key: ByteArray, responderId: String): String =
         hmacSha256(key, "$PAIR_PREFIX|ok|$responderId".toByteArray(Charsets.UTF_8)).toHex()
 
+    /**
+     * K-27: short-auth-string fingerprint of a freshly established pairing
+     * key. Both devices display the same six digits; a spoofed beacon that
+     * redirected one side to an impostor yields a DIFFERENT key there, so the
+     * digits won't match and the user aborts. Device ids are canonicalised
+     * (sorted) so requester and responder derive the identical value.
+     */
+    fun pairFingerprint(key: ByteArray, idA: String, idB: String): String {
+        val (a, b) = if (idA <= idB) idA to idB else idB to idA
+        val mac = hmacSha256(key, "$PAIR_PREFIX|fp|$a|$b".toByteArray(Charsets.UTF_8))
+        val n = (((mac[0].toInt() and 0xff) shl 16) or
+            ((mac[1].toInt() and 0xff) shl 8) or
+            (mac[2].toInt() and 0xff)) % 1_000_000
+        return n.toString().padStart(6, '0')
+    }
+
     fun canonical(sid: String, senderId: String, seq: Long, ts: Long, p: String): String =
         "$FRAME_PREFIX|$sid|$senderId|$seq|$ts|$p"
 

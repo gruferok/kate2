@@ -63,6 +63,12 @@ class ExternalStorageManager @Inject constructor(
     val stagingDir: File get() = File(rootDir, ".staging")
 
     /**
+     * K-24: `.emo/export/` — the v1 → v2 transfer package (`v1-export.json`)
+     * and its transient `v1-export.json.part` (see LibraryExportManager).
+     */
+    val exportDir: File get() = File(rootDir, ".emo/export")
+
+    /**
      * True if the app currently has the permission needed to write under
      * `/sdcard/EMO/`. On API 30+ this is MANAGE_EXTERNAL_STORAGE; on older
      * versions we assume the install-time WRITE_EXTERNAL_STORAGE grant.
@@ -147,9 +153,10 @@ class ExternalStorageManager @Inject constructor(
     /**
      * Canonical audio-pool path for a given track. `:` and `/` in VK ids
      * (e.g. `local:<uuid>`) get sanitised so the on-disk name is filesystem-safe.
+     * K-43: the id→segment mapping lives in ONE place (LibraryLayout.safeSegment).
      */
     fun audioFile(trackId: String, ext: String): File {
-        val safeId = trackId.replace('/', '_').replace(':', '_').replace('\\', '_')
+        val safeId = LibraryLayout.safeSegment(trackId)
         return File(audioPoolDir, "$safeId.$ext")
     }
 
@@ -165,7 +172,7 @@ class ExternalStorageManager @Inject constructor(
         }
 
     private fun coverSafeId(trackId: String): String =
-        trackId.replace('/', '_').replace(':', '_').replace('\\', '_')
+        LibraryLayout.safeSegment(trackId)
 
     /**
      * All custom-cover files for a track. Filenames are versioned

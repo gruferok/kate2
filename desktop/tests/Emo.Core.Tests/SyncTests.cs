@@ -42,6 +42,15 @@ public class SyncCryptoTests
     }
 
     [Fact]
+    public void Pairing_fingerprint_matches_vector_and_is_order_independent()
+    {
+        // K-27: the short-auth-string both devices show after pairing.
+        var k = SyncCrypto.DeriveKey(Code, Requester, Responder, Nr, Ns);
+        Assert.Equal("716679", SyncCrypto.PairFingerprint(k, Requester, Responder));
+        Assert.Equal("716679", SyncCrypto.PairFingerprint(k, Responder, Requester));
+    }
+
+    [Fact]
     public void Pair_code_kdf_vector_code_saltHex_iterations()
     {
         // The TZ vector: (code, saltHex, iterations=200_000) -> keyHex, raw PBKDF2.

@@ -204,12 +204,19 @@ class MusicRepositoryImpl @Inject constructor(
             try {
                 return doNativeRequest(method, params, overrideToken)
             } catch (e: VkApiError) {
+                // K-19/K-20: business errors (auth 5, captcha 14, denied 15,
+                // bad params 100, …) are typed and propagate to the caller —
+                // performNativeRequestOrThrow exposes the code, and a retry
+                // could only double-execute the mutation.
                 throw e
-            } catch (e: UnknownHostException) {
-                lastIo = e
-            } catch (e: SocketTimeoutException) {
-                lastIo = e
-            } catch (e: java.io.IOException) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // K-20: retry only transient transport failures, and only when
+                // re-sending is safe — unknown host (never sent) for anything,
+                // timeouts/IO only for idempotent gets. No blind retry x3 on
+                // audio.add & friends.
+                if (!VkRetryPolicy.shouldRetry(method, e, attempt, maxAttempts)) throw e
                 lastIo = e
             }
             // Backoff before retry: 600ms, 1.4s

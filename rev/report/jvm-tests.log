@@ -1,20 +1,35 @@
-JVM test harness — 2026-11-12T13:47:14Z
-kotlinc: info: kotlinc-jvm 2.4.21 (JRE 25.0.2+10-LTS)
-java   : openjdk version "25.0.2" 2026-01-20 LTS
-module : 1c2aba6
+JVM test harness — 2026-11-12T16:59:05Z
+kotlinc: info: kotlinc-jvm 2.4.21 (JRE 21.0.8+9-LTS)
+java   : openjdk version "21.0.8" 2025-07-15 LTS
+module : a5a6b06
 
 == 1/4 local dependencies
   coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
   provenance -> /home/user/kate2/rev/tools/jvm/libs/PROVENANCE.txt
 
-== 2/4 compiling 22 production files + 11 test classes
-  ok: 152 classes
+== 2/4 compiling 27 production files + 15 test classes
+  ok: 167 classes
 
 == 3/4 gson compat vs gson's own tokenizer
 gson compat self-test: checks=78 differences=0
 RESULT: MATCHES REAL GSON TOKENIZER
 
 == 4/4 project unit tests
+  PASS  LibraryExportSerializerTest.noSecretsEverAppearInJson
+  PASS  LibraryExportSerializerTest.parseDropsForeignTablesPrefsAndSecretKeys
+  PASS  LibraryExportSerializerTest.roundTripPreservesTablesAndPrefTypes
+  PASS  LibraryExportSerializerTest.secretNamePatternCatchesCredentialKeys
+  PASS  LibraryExportSerializerTest.wrongVersionOrHashIsRejected
+  PASS  SpanValidatorTest.complete_contiguous_spans
+  PASS  SpanValidatorTest.complete_single_span_from_zero
+  PASS  SpanValidatorTest.empty_or_degenerate_spans_are_not_complete
+  PASS  SpanValidatorTest.hole_between_spans_is_not_complete
+  PASS  SpanValidatorTest.island_inside_a_bigger_resource_is_not_complete
+  PASS  SpanValidatorTest.known_length_must_match_exactly
+  PASS  SpanValidatorTest.missing_backing_file_is_not_complete
+  PASS  SpanValidatorTest.oversized_spans_fail_a_known_length
+  PASS  SpanValidatorTest.total_bytes_sums_lengths
+  PASS  SpanValidatorTest.truncated_backing_file_is_not_complete
   PASS  LogRedactorTest.bearerIsRedacted
   PASS  LogRedactorTest.emptyStringPassesThrough
   PASS  LogRedactorTest.formHeaderAndCookiePairsAreRedacted
@@ -58,6 +73,13 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  VkCatalogParserTest.getSection shape and inline layout titles
   PASS  VkCatalogParserTest.skipped titled block does not leak its show-all to the next header
   PASS  VkCatalogParserTest.track artists list main then featured without duplicates
+  PASS  VkRetryPolicyTest.budget_exhausted_stops
+  PASS  VkRetryPolicyTest.business_errors_are_never_retried
+  PASS  VkRetryPolicyTest.io_error_retries_reads_but_not_writes
+  PASS  VkRetryPolicyTest.mutating_methods_are_not_idempotent
+  PASS  VkRetryPolicyTest.read_methods_are_idempotent
+  PASS  VkRetryPolicyTest.timeout_retries_reads_but_not_writes
+  PASS  VkRetryPolicyTest.unknown_host_is_retried_even_for_mutations
   PASS  LibraryLayoutTest.fileName_builds_artist_dash_title_dot_ext
   PASS  LibraryLayoutTest.freeFileName_never_returns_a_taken_name
   PASS  LibraryLayoutTest.freeFileName_returns_clean_name_when_free
@@ -65,10 +87,18 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  LibraryLayoutTest.homeCategory_priority_library_then_liked_then_playlist
   PASS  LibraryLayoutTest.markedName_prefixes_arrow
   PASS  LibraryLayoutTest.resolveNames_disambiguates_same_base_by_sorted_id
+  PASS  LibraryLayoutTest.safeSegment_makes_ids_path_safe
+  PASS  LibraryLayoutTest.sanitize_never_returns_a_path_segment_that_escapes_its_dir
   PASS  LibraryLayoutTest.sanitize_replaces_a_name_made_only_of_dots
   PASS  LibraryLayoutTest.sanitize_replaces_forbidden_chars_and_trims
+  PASS  LibraryLayoutTest.sanitize_strips_trailing_dots_and_spaces
   PASS  MediaCommandBusTest.activityRecreate_oldVmClearedAfterNewInit_keepsVmOwnership
   PASS  MediaCommandBusTest.strayClear_neverGoesNegative
+  PASS  RepeatMirrorTest.external_all_is_mirrored_and_echo_dropped
+  PASS  RepeatMirrorTest.external_off_is_mirrored
+  PASS  RepeatMirrorTest.external_one_survives_double_echo_cycle
+  PASS  RepeatMirrorTest.interleaved_external_change_racing_our_write_is_still_mirrored
+  PASS  RepeatMirrorTest.stray_off_without_pending_echo_is_mirrored
   PASS  ClockSyncTest.docExample
   PASS  ClockSyncTest.picksLowestRttSample
   PASS  ClockSyncTest.rejectsNegativeAndHugeRtt
@@ -110,12 +140,13 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SyncCryptoTest.pairCode_isEightAlphabetChars
   PASS  SyncCryptoTest.pairCode_kdfVector_codeSaltHexIterations
   PASS  SyncCryptoTest.pairCode_normalizationAndFormat
+  PASS  SyncCryptoTest.pairFingerprint_matchesDocVector_andIsOrderIndependent
   PASS  SyncCryptoTest.pairingKey_matchesDocVector
   PASS  SyncCryptoTest.pbkdf2_rfcStyleSanity
   PASS  SyncCryptoTest.proofs_matchDocVector
   PASS  SyncCryptoTest.salt_isOrderedByIdButNoncesKeepRoleOrder
 
-passed=99 failed=0
+passed=130 failed=0
 RESULT: OK
 
 == summary

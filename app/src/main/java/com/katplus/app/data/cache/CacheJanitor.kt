@@ -36,8 +36,8 @@ class CacheJanitor @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun runOnce() {
-        scope.launch {
+    /** K-28: returns the Job so App.kt can serialize janitor work after recovery. */
+    fun runOnce(): kotlinx.coroutines.Job = scope.launch {
             try {
                 // Rows stuck in DOWNLOADING mean the process was killed mid-download.
                 // Reset them now so the processor picks them up on the next startProcessing().
@@ -52,41 +52,25 @@ class CacheJanitor @Inject constructor(
                 // keying makes a clean cross-check impossible without tracking the
                 // manifest's segment list). We only validate flat-file paths.
                 val cached = trackDao.getCachedTracksSync()
-                val knownPaths = mutableSetOf<String>()
                 for (track in cached) {
                     val path = track.localFilePath ?: continue
-                    if (path.startsWith("http") || path.startsWith("cache://")) {
-                        knownPaths += path
-                        continue
-                    }
+                    if (path.startsWith("http") || path.startsWith("cache://")) continue
                     val file = File(path)
                     if (!file.exists() || file.length() == 0L) {
                         Log.w(TAG, "Cached file missing for ${track.id}, clearing flag")
                         trackDao.markUncached(track.id)
-                    } else {
-                        knownPaths += file.absolutePath
                     }
                 }
-
-                // Orphan sweep: any file in audio_cache/ not referenced by a row.
-                val cacheDir = File(context.filesDir, AUDIO_CACHE_DIR)
-                if (cacheDir.isDirectory) {
-                    val files = cacheDir.listFiles().orEmpty()
-                    for (f in files) {
-                        if (f.absolutePath !in knownPaths && f.name.endsWith(".bin")) {
-                            val deleted = f.delete()
-                            if (deleted) Log.d(TAG, "Removed orphan: ${f.name}")
-                        }
-                    }
-                }
+                // Dead-code removal (K-23/мёртвый код): the old "orphan .bin
+                // sweep" of filesDir/audio_cache/ went with it — nothing has
+                // written that directory since the flat-file era, and the
+                // sweep never saw a single file (K-37/39 "sweep инертен").
             } catch (e: Exception) {
                 Log.e(TAG, "runOnce failed", e)
             }
-        }
     }
 
     companion object {
         private const val TAG = "CacheJanitor"
-        private const val AUDIO_CACHE_DIR = "audio_cache"
     }
 }

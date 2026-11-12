@@ -98,6 +98,7 @@ class MusicViewModel @Inject constructor(
     private val networkAvailability: com.katplus.app.data.cache.NetworkAvailability,
     private val storageMigration: com.katplus.app.data.storage.StorageMigration,
     private val localTrackImporter: com.katplus.app.data.storage.LocalTrackImporter,
+    private val libraryExport: com.katplus.app.data.backup.LibraryExportManager,
     private val searchHistoryDao: com.katplus.app.data.local.dao.SearchHistoryDao,
     /** LAN sync with the desktop app; the Devices screen talks to it directly. */
     val lanSync: com.katplus.app.sync.LanSyncManager
@@ -447,6 +448,9 @@ class MusicViewModel @Inject constructor(
     private val _repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
     val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
 
+    /** K-17: drops the echo of our own force-OFF write (see onRepeatModeChanged). */
+    private val repeatMirror = com.katplus.app.ui.music.RepeatMirror()
+
     init {
         // Keep the playback Service aware of repeat-mode changes so it can swap
         // the icon (off/all/one) on the notification shade button. Lives in a
@@ -760,6 +764,51 @@ class MusicViewModel @Inject constructor(
     }
 
     /**
+     * K-24: export the media library + non-secret settings to
+     * `/sdcard/EMO/.emo/export/v1-export.json`. No tokens ever leave the
+     * private storage (see BackupSpec); the file is deliberately plain JSON
+     * — never Android-Keystore-encrypted — so v2 can read it after the
+     * reinstall. Feedback via [_infoMessage].
+     */
+    fun exportBackup() {
+        viewModelScope.launch {
+            _infoMessage.value = "Экспорт медиатеки..."
+            libraryExport.exportBackup()
+                .onSuccess { pkg ->
+                    val rows = pkg.tables.sumOf { it.rows.size }
+                    _infoMessage.value =
+                        "Резервная копия сохранена: ${libraryExport.exportFile.absolutePath} (${rows} записей)"
+                }
+                .onFailure { e ->
+                    _infoMessage.value = "Ошибка экспорта: ${e.localizedMessage ?: "неизвестная ошибка"}"
+                }
+        }
+    }
+
+    /**
+     * K-24: restore from `/sdcard/EMO/.emo/export/v1-export.json`. The UI
+     * confirms with the user FIRST (it overwrites the database). Room-backed
+     * Flows re-emit after the swap, so the library/playlist tabs update by
+     * themselves; the manager also runs cache reconciliation and link rebuild.
+     */
+    fun importBackup() {
+        viewModelScope.launch {
+            _infoMessage.value = "Восстановление из копии..."
+            libraryExport.importBackup()
+                .onSuccess { report ->
+                    _infoMessage.value =
+                        "Восстановлено: ${report.rowsRestored} записей, ${report.prefsRestored} групп настроек"
+                }
+                .onFailure { e ->
+                    _infoMessage.value = "Ошибка восстановления: ${e.localizedMessage ?: "неизвестная ошибка"}"
+                }
+        }
+    }
+
+    /** Epoch-ms of the existing export file (0 = none), for the settings UI. */
+    fun exportTimestampMs(): Long = libraryExport.existingExportAtMs()
+
+    /**
      * VK personalised recommendations. The list isn't persisted in Room — it's
      * fetched fresh on demand because VK rotates these picks server-side
      * throughout the day (so caching would defeat the "updated periodically"
@@ -941,6 +990,7 @@ class MusicViewModel @Inject constructor(
         // Removing the currently-playing track collapses the index back by 1 so
         // the next track shifts into "now playing" slot. Removing items above
         // the current index keeps the playing track stable.
+        val removingPlaying = index == queueIndex
         val newList = current.toMutableList().also { it.removeAt(index) }
         _playQueue.value = newList
         // Keep slot ids aligned with the track list (same index removed).
@@ -952,6 +1002,20 @@ class MusicViewModel @Inject constructor(
             index < queueIndex -> (queueIndex - 1).coerceAtLeast(0)
             index == queueIndex -> queueIndex.coerceAtMost(newList.size - 1)
             else -> queueIndex
+        }
+        if (removingPlaying) {
+            // K-15: the playing slot was deleted — the audio must follow the
+            // queue instead of finishing a track the user just removed. The
+            // next track shifted into this slot: start it like a skip; with an
+            // empty queue stop so the notification doesn't show a deleted track.
+            if (newList.isEmpty()) {
+                mediaController?.stop()
+                _currentTrack.value = null
+                _isPlaying.value = false
+                _playbackProgress.value = 0L
+            } else {
+                playTrack(newList[_queueIndex.value], targetIndex = _queueIndex.value)
+            }
         }
         persistPlaybackState()
     }
@@ -1221,12 +1285,24 @@ class MusicViewModel @Inject constructor(
      * every track change and every queue mutation.
      */
     private fun persistPlaybackState() {
-        val track = _currentTrack.value ?: return
-        val trackId = track.id ?: return
+        val track = _currentTrack.value
+        val trackId = track?.id ?: ""
+        // K-18: a queue without a loaded track must survive too (queue built,
+        // nothing playing — the old `?: return` dropped it on restart).
+        if (trackId.isEmpty() && _playQueue.value.isEmpty()) return
+        val mc = mediaController
+        // K-18: record a position only when it belongs to THIS track — a
+        // foreign media item's position is not our progress.
+        val positionMs =
+            if (mc != null && trackId.isNotEmpty() && mc.currentMediaItem?.mediaId == trackId) {
+                mc.currentPosition
+            } else {
+                0L
+            }
         playbackStateStore.save(
             PlaybackStateStore.Snapshot(
                 trackId = trackId,
-                positionMs = mediaController?.currentPosition ?: 0L,
+                positionMs = positionMs,
                 queueTrackIds = _playQueue.value.mapNotNull { it.id },
                 queueIndex = _queueIndex.value,
                 repeatMode = _repeatMode.value,
@@ -2500,17 +2576,19 @@ class MusicViewModel @Inject constructor(
             _shuffleEnabled.value = snap.shuffleEnabled
             mediaController?.shuffleModeEnabled = snap.shuffleEnabled
 
-            val track = repository.getTrackById(snap.trackId) ?: return@launch
-
             // Restore queue from track IDs. Skip IDs that are no longer in the
             // local DB (e.g. removed from library) — the queue degrades
-            // gracefully rather than failing wholesale.
+            // gracefully rather than failing wholesale. K-18: the queue is
+            // restored even when there is no current track to resume.
             val queueTracks = snap.queueTrackIds.mapNotNull { repository.getTrackById(it) }
             if (superseded()) return@launch
             if (queueTracks.isNotEmpty()) {
                 setQueueTracks(queueTracks)
                 _queueIndex.value = snap.queueIndex.coerceIn(0, queueTracks.size - 1)
             }
+
+            if (snap.trackId.isBlank()) return@launch
+            val track = repository.getTrackById(snap.trackId) ?: return@launch
 
             // If the service already has a live item (task was swiped and
             // HeadlessQueueController kept playing, or the user paused from the
@@ -2623,16 +2701,18 @@ class MusicViewModel @Inject constructor(
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
-                // External controller (BT head unit, Android Auto) set the player's repeat mode.
-                // ALWAYS mirror it into _repeatMode so an external OFF (user tapped "off" on the
-                // head unit) is reflected in our state — otherwise we'd keep cycling the queue
-                // as ALL/ONE while the car display shows OFF.
-                // Force the player back to OFF only when the external value isn't already OFF:
-                // our advanceQueue logic relies on STATE_ENDED, which never fires if ExoPlayer
-                // loops a single MediaItem. Re-writing OFF when it's already OFF would also
-                // trigger an unnecessary callback loop.
-                _repeatMode.value = repeatMode
-                if (repeatMode != Player.REPEAT_MODE_OFF) {
+                // K-17 / Invariants 1–2: external controllers (BT head unit,
+                // Android Auto) set the player's repeat mode. ALWAYS mirror the
+                // external value into _repeatMode (so an external OFF shows OFF
+                // on our side), then force the player back to OFF — our
+                // advanceQueue relies on STATE_ENDED, which never fires if
+                // ExoPlayer loops a single MediaItem. The forced write echoes
+                // one more onRepeatModeChanged(OFF); RepeatMirror recognises
+                // that echo and drops it so it can't clobber the value we just
+                // mirrored (the old bug: external ALL was overwritten to OFF).
+                val decision = repeatMirror.onPlayerRepeatChanged(repeatMode)
+                decision.mirrorValue?.let { _repeatMode.value = it }
+                if (decision.forcePlayerOff) {
                     mediaController?.repeatMode = Player.REPEAT_MODE_OFF
                 }
             }

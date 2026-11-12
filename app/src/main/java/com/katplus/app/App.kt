@@ -191,14 +191,11 @@ class App : Application(), Configuration.Provider, ImageLoaderFactory {
             }
         }
 
-        // Recover any downloaded MP3s whose Room rows were lost — happens
-        // after a destructive migration or an OS clear-data slip. Must run
-        // BEFORE the janitor, otherwise the janitor's orphan sweep deletes
-        // the cache files we are about to claim.
-        cacheRecovery.runOnce()
-        // One-shot maintenance on every cold start: drops orphan files,
-        // clears stale isCached rows, purges COMPLETED queue history.
-        cacheJanitor.runOnce()
+        // K-28: recovery, janitor and the migration chain below run STRICTLY
+        // in order inside ONE coroutine. Previously each had its own scope
+        // launch and raced on cold start (the janitor's sweeps could run
+        // against a DB recovery was still filling). The join() points are the
+        // order the comments below always claimed.
 
         // One-shot HEAL for the v1 migration bug that called markUncached()
         // on every HLS track (those couldn't be moved into _audio/ in-place,
@@ -227,6 +224,15 @@ class App : Application(), Configuration.Provider, ImageLoaderFactory {
         // below clears the flag.
         migrationAttemptInFlight = true
         appScope.launch {
+            // K-28 order: recovery BEFORE janitor (recovery claims cache files
+            // whose Room rows were lost; a parallel janitor sweep must not run
+            // against that half-written state), both BEFORE the migrations.
+            // Recover any downloaded MP3s whose Room rows were lost — happens
+            // after a destructive migration or an OS clear-data slip.
+            cacheRecovery.runOnce().join()
+            // One-shot maintenance on every cold start: resets stuck download
+            // rows, clears stale isCached rows, purges COMPLETED queue history.
+            cacheJanitor.runOnce().join()
             // STAGE 0 — repair the v2-heal + auto-recache damage FIRST. After
             // this runs once, phantom `isCached=true` rows pointing at stale
             // http URLs are reset, and url-id orphan rows are scrubbed from

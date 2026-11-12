@@ -98,6 +98,22 @@ public class PlayQueueTests
     }
 
     [Fact]
+    public void RemoveAt_of_playing_slot_exposes_successor_for_the_caller()
+    {
+        // K-15 contract: after deleting the playing slot, Current is exactly
+        // the track the caller must start playing (audio follows the queue);
+        // deleting the only slot leaves no Current so the caller stops.
+        var q = new PlayQueue();
+        q.Set(new[] { T("1_1"), T("1_2") }, 0);
+        q.RemoveAt(0);
+        Assert.Equal("1_2", q.Current!.Id);
+        Assert.Equal(0, q.Index);
+        q.RemoveAt(0);
+        Assert.Null(q.Current);
+        Assert.Equal(-1, q.Index);
+    }
+
+    [Fact]
     public void Move_keeps_pointer_on_its_slot_even_with_duplicates()
     {
         var q = new PlayQueue();

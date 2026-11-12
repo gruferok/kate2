@@ -1,9 +1,14 @@
 package com.katplus.app
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,6 +24,8 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.flow.filterNotNull
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.katplus.app.data.gdrive.LockState
@@ -102,6 +109,33 @@ class MainActivity : ComponentActivity() {
 /** Bottom-bar destinations; everything else is pushed on top of one of them. */
 private val TAB_ROUTES = setOf("library", "search", "liked", "playlists")
 
+/**
+ * K-22: on Android 13+ the system silently drops non-media notifications
+ * (download progress, errors) until POST_NOTIFICATIONS is granted. Ask ONCE,
+ * softly, from the main screen — no nagging loop: the "asked" flag is set the
+ * moment the dialog is shown, and a denial never blocks playback (the
+ * media-session notification is exempt from the permission).
+ */
+@Composable
+private fun RequestNotificationPermissionOnce() {
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("app_settings", Context.MODE_PRIVATE) }
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* denial is fine — we never ask again */ }
+    LaunchedEffect(Unit) {
+        if (prefs.getBoolean("notifications_permission_asked", false)) return@LaunchedEffect
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            prefs.edit().putBoolean("notifications_permission_asked", true).apply()
+            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+}
+
 @Composable
 fun MainScreen(userSession: UserSession) {
     val navController = rememberNavController()
@@ -112,6 +146,8 @@ fun MainScreen(userSession: UserSession) {
     val navigator = remember(navController) { DiscoveryNavigator(navController) }
 
     val startDestination = if (userSession.getToken() == null) "login" else "library"
+
+    RequestNotificationPermissionOnce()
 
     // The tab to highlight. Pushed screens (artist page, downloads, ...) keep
     // the tab they were opened from lit, so this remembers the last tab route

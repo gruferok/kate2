@@ -1003,8 +1003,26 @@ public sealed class MainViewModel : ObservableObject
 
     public void RemoveFromQueue(QueueRow row)
     {
+        // K-15: deleting the PLAYING slot must move the audio too — otherwise
+        // the removed track keeps sounding while the queue highlights another.
+        var removingPlaying = row.Index == Queue.Index;
         Queue.RemoveAt(row.Index);
         UpdateQueueCurrent();
+        if (removingPlaying)
+        {
+            if (Queue.Current is { } next)
+            {
+                _ = PlayTrackAsync(next, null, Queue.Index, auto: true);
+            }
+            else
+            {
+                // Queue empty: stop so the player/notification don't keep a
+                // track the user just deleted.
+                Services.Player.Stop();
+                _playingTrack = null;
+                IsPlaying = false;
+            }
+        }
         PersistPlayback();
     }
 

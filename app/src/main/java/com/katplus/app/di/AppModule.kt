@@ -123,11 +123,10 @@ object AppModule {
         return NativeVkClient()
     }
 
-    @Provides
-    @Singleton
-    fun provideUserSession(@ApplicationContext context: Context): UserSession {
-        return UserSession(context)
-    }
+    // K-34: the redundant `provideUserSession` @Provides that used to live here
+    // is gone — UserSession has an @Inject constructor and that is the single
+    // source of truth. `provideContext` above stays: it is the qualifier
+    // several bindings need.
 
     @Provides
     @Singleton
