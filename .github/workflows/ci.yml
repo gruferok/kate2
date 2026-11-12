@@ -108,11 +108,12 @@ jobs:
 
       # K-30: the Room processor must export app/schemas/**. Until the schema is
       # committed, dump the generated JSON + diagnostics into one PR comment
-      # (edited in place on every push) so it can be picked up and committed.
+      # (upserted via the REST API — the runner image may not ship the gh CLI)
+      # so it can be picked up and committed.
       - name: Room schema harvest (PR comment)
         if: github.event_name == 'pull_request'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           {
@@ -138,8 +139,18 @@ jobs:
               echo "**No schema JSON found** — see the listings above."
             fi
           } > /tmp/schema-comment.md
-          gh pr comment ${{ github.event.pull_request.number }} --edit-last --body-file /tmp/schema-comment.md \
-            || gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/schema-comment.md
+          # Upsert: find our marker comment, PATCH it, else POST a new one.
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/issues/${{ github.event.pull_request.number }}/comments"
+          AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
+          BODY=$(awk 'BEGIN{printf "{\"body\":\""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); printf "%s\\n", $0} END{printf "\"}"}' /tmp/schema-comment.md)
+          ID=$(curl -sS -H "$AUTH" -H "Accept: application/vnd.github+json" "$API?per_page=100" \
+            | awk '/"id":/ {id=$2; gsub(/,/,"",id)} /room-schema-harvest/ {print id; exit}')
+          if [ -n "$ID" ]; then
+            curl -sS -X PATCH -H "$AUTH" -H "Accept: application/vnd.github+json" "$API/$ID" -d "$BODY" > /dev/null
+          else
+            curl -sS -X POST -H "$AUTH" -H "Accept: application/vnd.github+json" "$API" -d "$BODY" > /dev/null
+          fi
+          echo "::notice::K-30: schema harvest comment upserted (id=${ID:-new})"
 
       # K-30 gate: when app/schemas is committed it must match the Room codegen
       # output byte for byte; the identityHash goes into the step summary.
@@ -152,10 +163,8 @@ jobs:
             exit 1
           fi
           for f in $(find "$SCHEMA_DIR" -name '*.json' | sort); do
-            echo "::notice::K-30 schema $f ($(stat -c%s "$f") bytes)"
+            echo "::notice::K-30 schema $f ($(stat -c%s "$f") bytes, identityHash $(grep -o '"identityHash":"[^"]*"' "$f" | head -1 | cut -d'"' -f4))"
           done
-          HASH=$(python3 -c "import json,glob; [print(f, json.load(open(f))['identityHash']) for f in sorted(glob.glob('app/schemas/**/*.json', recursive=True))]")
-          echo "::notice::K-30 identityHash: $HASH"
           if [ -n "$(git ls-files "$SCHEMA_DIR")" ]; then
             git add -A -- "$SCHEMA_DIR"
             git diff --cached --exit-code -- "$SCHEMA_DIR" \
@@ -231,7 +240,7 @@ jobs:
             echo "::error::K-11: libmp3lame.so missing for some ABIs (found $LAME, want 3)"; exit 1
           fi
           BYTES=$(stat -c%s "$APK")
-          MB=$(python3 -c "print(f'{$BYTES/1048576:.1f}')")
+          MB=$(awk -v b="$BYTES" 'BEGIN{printf "%.1f", b/1048576}')
           echo "::notice::K-41: release APK ${MB} MB ($BYTES bytes) — debuggable=false, no katplus-auth, no libvk_tls_spoof, libmp3lame x$LAME (old APK with the spoof lib was 45.5 MB)"
 
       - name: Upload release APK
@@ -307,14 +316,13 @@ jobs:
         working-directory: native/vk_tls_spoof
         run: |
           set -euo pipefail
-          # clang, not gcc: the cgo preamble forward-declares go_execute_request
-          # with const params while cgo generates a non-const prototype. The
-          # production build is NDK clang (compile_all.sh) which accepts that as
-          # a warning; gcc 14+ on the runner treats it as an error.
-          export CC=clang
           export CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
-          go vet ./...
-          go build ./...
+          if ! go vet ./... > /tmp/go-vet.log 2>&1; then
+            echo "::error::#15: go vet failed — tail:"; tail -15 /tmp/go-vet.log; exit 1
+          fi
+          if ! go build ./... > /tmp/go-build.log 2>&1; then
+            echo "::error::#15: go build failed — tail:"; tail -15 /tmp/go-build.log; exit 1
+          fi
           echo "::notice::#15: vk_tls_spoof go vet + go build OK"
           echo "::notice::#15 sources:"
           find . -name '*.go' | sort | sed 's|^|::notice::  |'

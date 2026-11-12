@@ -4,8 +4,11 @@ package main
 #include <jni.h>
 #include <stdlib.h>
 
-// Forward declaration of the Go function
-extern char* go_execute_request(const char* url, const char* method, const char* headersJson, const char* body);
+// Forward declaration of the Go function. The signature must EXACTLY match the
+// prototype cgo generates for the //export below (non-const char* params):
+// an incompatible redeclaration is a hard error on gcc 14+ (and a noisy warning
+// on the NDK clang the production build uses).
+extern char* go_execute_request(char* url, char* method, char* headersJson, char* body);
 
 // JNI wrapper that handles the JVM object conversions
 JNIEXPORT jstring JNICALL Java_com_katplus_app_data_remote_NativeVkClient_ExecuteRequest(JNIEnv *env, jobject thiz, jstring url, jstring method, jstring headersJson, jstring body) {
@@ -14,7 +17,7 @@ JNIEXPORT jstring JNICALL Java_com_katplus_app_data_remote_NativeVkClient_Execut
     const char *c_headers = (*env)->GetStringUTFChars(env, headersJson, NULL);
     const char *c_body = (body != NULL) ? (*env)->GetStringUTFChars(env, body, NULL) : NULL;
 
-    char *result = go_execute_request(c_url, c_method, c_headers, c_body);
+    char *result = go_execute_request((char*)c_url, (char*)c_method, (char*)c_headers, (char*)c_body);
 
     if (c_url) (*env)->ReleaseStringUTFChars(env, url, c_url);
     if (c_method) (*env)->ReleaseStringUTFChars(env, method, c_method);
