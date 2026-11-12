@@ -79,7 +79,9 @@ func performRequest(urlStr, method, headersJson, body string) (string, error) {
 
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := net.DialContext(ctx, network, addr)
+			// net.Dialer.DialContext, not the removed net.DialContext package
+			// function (gone as of Go 1.26) — same behaviour, works everywhere.
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}

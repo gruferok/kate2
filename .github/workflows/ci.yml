@@ -115,7 +115,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
+          # The runner invokes bash -e; listing a missing dir must not abort us.
+          set +e -u
           {
             echo "<!-- room-schema-harvest -->"
             echo "## Room schema harvest (K-30)"
