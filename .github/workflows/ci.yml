@@ -219,6 +219,16 @@ jobs:
       - name: Assemble release APK (K-41)
         run: |
           set +e
+          # releaseLocal signs with ~/.android/debug.keystore (so adb install -r
+          # upgrades the phone's debug-signed install in place). CI runners have
+          # no debug keystore — generate one with the standard debug credentials.
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
           ./gradlew :app:assembleRelease :app:packageRelease --stacktrace 2>&1 | tee /tmp/assemble-release.log
           RC=${PIPESTATUS[0]}
           echo "::notice::release tasks: $(grep -E '^> Task .*(package|assemble)|BUILD' /tmp/assemble-release.log | tr '\n' ' | ')"
