@@ -229,6 +229,7 @@ jobs:
           FAIL=0
           if [ -z "$APK" ]; then
             echo "::error::K-41: release APK not found under app/build/outputs/apk/release"
+            echo "::notice::K-41 diag: outputs tree = $(find app/build/outputs -type f 2>/dev/null | head -12 | tr '\n' ' ')"
             FAIL=1
           else
             AAPT2=$(ls "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
@@ -352,10 +353,12 @@ jobs:
           set -euo pipefail
           export CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
           if ! go vet ./... > /tmp/go-vet.log 2>&1; then
-            echo "::error::#15: go vet failed — tail:"; tail -15 /tmp/go-vet.log; exit 1
+            echo "::error::#15: go vet failed: $(tail -8 /tmp/go-vet.log | tr '\n' ' | ')"
+            exit 1
           fi
           if ! go build ./... > /tmp/go-build.log 2>&1; then
-            echo "::error::#15: go build failed — tail:"; tail -15 /tmp/go-build.log; exit 1
+            echo "::error::#15: go build failed: $(tail -8 /tmp/go-build.log | tr '\n' ' | ')"
+            exit 1
           fi
           echo "::notice::#15: vk_tls_spoof go vet + go build OK"
           echo "::notice::#15 sources:"
