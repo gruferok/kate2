@@ -262,11 +262,14 @@ jobs:
               echo "::warning::K-41: aapt2 not found under the Android SDK — manifest checks skipped"
             fi
             unzip -l "$APK" | grep -q 'libvk_tls_spoof' && { echo "::error::K-11: libvk_tls_spoof.so is packaged into the release APK"; FAIL=1; }
-            LAME=$(unzip -l "$APK" | grep -cE 'lib/[^/]+/libmp3lame\.so')
-            [ "$LAME" -ge 3 ] || { echo "::error::K-11: libmp3lame.so missing for some ABIs (found $LAME, want 3)"; FAIL=1; }
+            # The encoder ships as libemo_mp3.so (libmp3lame is linked STATIC
+            # into it — see app/src/main/cpp/CMakeLists.txt) across 3 ABIs.
+            EMO3=$(unzip -l "$APK" | grep -cE 'lib/[^/]+/libemo_mp3\.so')
+            [ "$EMO3" -ge 3 ] || { echo "::error::K-11: libemo_mp3.so (libmp3lame) missing for some ABIs (found $EMO3, want 3)"; FAIL=1; }
+            echo "::notice::K-11: libs in APK = $(unzip -l "$APK" | grep -oE 'lib/[^/]+/[^ ]+\.so' | sort | tr '\n' ' ')"
             BYTES=$(stat -c%s "$APK")
             MB=$(awk -v b="$BYTES" 'BEGIN{printf "%.1f", b/1048576}')
-            echo "::notice::K-41: release APK ${MB} MB ($BYTES bytes) — debuggable=false, no katplus-auth, no libvk_tls_spoof, libmp3lame x$LAME (old APK with the spoof lib was 45.5 MB)"
+            echo "::notice::K-41: release APK ${MB} MB ($BYTES bytes) — debuggable=false, no katplus-auth, no libvk_tls_spoof, libemo_mp3 x$EMO3 (old APK with the spoof lib was 45.5 MB)"
           fi
           exit $FAIL
 
