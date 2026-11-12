@@ -225,7 +225,9 @@ jobs:
       - name: Verify release APK (K-41 / K-03 / K-11)
         run: |
           set +e -u
-          APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
+          echo "::notice::K-41 diag: apk candidates = $(find app/build -name '*.apk' 2>/dev/null | tr '\n' ' ')"
+          APK=$(find app/build/outputs/apk -name '*.apk' 2>/dev/null | grep -v '/debug/' | head -1)
+          [ -z "$APK" ] && APK=$(find app/build -name '*.apk' 2>/dev/null | grep -v '/debug/' | head -1)
           FAIL=0
           if [ -z "$APK" ]; then
             echo "::error::K-41: release APK not found under app/build/outputs/apk/release"
