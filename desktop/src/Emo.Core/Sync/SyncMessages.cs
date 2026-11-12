@@ -79,12 +79,16 @@ public sealed class PairRequestMsg : ISyncMessage
 {
     public string T => SyncTypes.PairRequest;
     public string Nonce { get; set; } = "";
+    /// <summary>Pairing handshake version (docs section 4). Null when absent — an old peer.</summary>
+    public int? Pv { get; set; }
 }
 
 public sealed class PairChallengeMsg : ISyncMessage
 {
     public string T => SyncTypes.PairChallenge;
     public string Nonce { get; set; } = "";
+    /// <summary>Pairing handshake version (docs section 4). Null when absent — an old peer.</summary>
+    public int? Pv { get; set; }
 }
 
 public sealed class PairConfirmMsg : ISyncMessage

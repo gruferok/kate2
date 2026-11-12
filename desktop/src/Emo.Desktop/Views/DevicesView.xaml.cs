@@ -30,7 +30,7 @@ public partial class DevicesView : UserControl
         e.Handled = true;
     }
 
-    /// <summary>The PIN box appears when the other device answers: put the caret there.</summary>
+    /// <summary>The code box appears when the other device answers: put the caret there.</summary>
     private void OnPinBoxVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (e.NewValue is true && sender is TextBox tb)
@@ -39,18 +39,5 @@ public partial class DevicesView : UserControl
                 tb.Focus();
                 Keyboard.Focus(tb);
             });
-    }
-
-    /// <summary>Digits and one optional space ("123 456") only.</summary>
-    private void OnPinPreviewTextInput(object sender, TextCompositionEventArgs e)
-    {
-        foreach (var c in e.Text)
-        {
-            if (!char.IsAsciiDigit(c) && c != ' ')
-            {
-                e.Handled = true;
-                return;
-            }
-        }
     }
 }

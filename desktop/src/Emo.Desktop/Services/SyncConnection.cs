@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -224,6 +225,12 @@ internal sealed class SyncConnection
         }
         IsClosed = true;
         IsReady = false;
+        // K-26: any pairing secrets this link still holds die with it — a
+        // closed/cancelled/expired pairing can never be continued or replayed;
+        // the next attempt needs a fresh code and fresh nonces.
+        Responder?.Burn();
+        Responder = null;
+        if (_requesterKey != null) { CryptographicOperations.ZeroMemory(_requesterKey); _requesterKey = null; }
         _out.Writer.TryComplete();
         foreach (var p in _pending.Values) p.TrySetResult(new ResultMsg { Ok = false, Code = "closed" });
         _pending.Clear();
@@ -413,7 +420,7 @@ internal sealed class SyncConnection
             _svc.OnPairingFailed(this, code, closed: false);
             return;
         }
-        if (Pairing != PairRole.None || code is SyncErrors.PairLocked or SyncErrors.PairExpired or SyncErrors.PairBusy or SyncErrors.PairRejected)
+        if (Pairing != PairRole.None || code is SyncErrors.PairLocked or SyncErrors.PairExpired or SyncErrors.PairBusy or SyncErrors.PairRejected or SyncErrors.PairIncompatible)
             _svc.OnPairingFailed(this, code, closed: true);
         else
             _svc.OnPeerError(this, code);
@@ -427,7 +434,7 @@ internal sealed class SyncConnection
         Pairing = PairRole.Requester;
         Channel = null;
         RequesterNonce = SyncCrypto.RandomHex();
-        SendPlain(new PairRequestMsg { Nonce = RequesterNonce });
+        SendPlain(new PairRequestMsg { Nonce = RequesterNonce, Pv = SyncProtocol.PairingVersion });
         _svc.OnPairingStarted(this);
     }
 
@@ -437,6 +444,14 @@ internal sealed class SyncConnection
         if (req == null || !SyncCrypto.IsHex(req.Nonce, 32) || IsReady)
         {
             Close(SyncErrors.BadRequest);
+            return;
+        }
+        // Pairing-handshake version gate (docs section 4): an old peer sends no
+        // `pv`, a future one sends a different number — refuse cleanly instead of
+        // failing proofs against an incompatible code format.
+        if (req.Pv != SyncProtocol.PairingVersion)
+        {
+            Close(SyncErrors.PairIncompatible);
             return;
         }
         if (!_svc.CanAcceptPairing(this))
@@ -455,7 +470,7 @@ internal sealed class SyncConnection
         _ = Task.Run(responder.DeriveKey).ContinueWith(_ => _ui.InvokeAsync(() =>
         {
             if (IsClosed || Responder != responder) return;
-            SendPlain(new PairChallengeMsg { Nonce = responder.ResponderNonce });
+            SendPlain(new PairChallengeMsg { Nonce = responder.ResponderNonce, Pv = SyncProtocol.PairingVersion });
             _svc.OnPairingStarted(this);
         }), TaskScheduler.Default);
     }
@@ -468,20 +483,29 @@ internal sealed class SyncConnection
             Close(SyncErrors.BadRequest);
             return;
         }
+        if (ch.Pv != SyncProtocol.PairingVersion)
+        {
+            _svc.OnPairingFailed(this, SyncErrors.PairIncompatible, closed: true);
+            Close(SyncErrors.PairIncompatible);
+            return;
+        }
         ResponderNonce = ch.Nonce;
         _svc.OnPinRequired(this);
     }
 
-    /// <summary>Requester: the user typed the PIN shown on the other device.</summary>
-    public async Task SubmitPinAsync(string pin)
+    /// <summary>Requester: the user typed the code shown on the other device.</summary>
+    public async Task SubmitPinAsync(string input)
     {
         if (Pairing != PairRole.Requester || ResponderNonce == null || IsClosed) return;
+        var code = SyncCrypto.NormalizePairCode(input);
+        if (code == null) return;
         var myId = _svc.MyId;
         var peer = PeerId!;
         var nr = RequesterNonce!;
         var ns = ResponderNonce;
-        var key = await Task.Run(() => SyncCrypto.DeriveKey(pin, myId, peer, nr, ns));
+        var key = await Task.Run(() => SyncCrypto.DeriveKey(code, myId, peer, nr, ns));
         if (IsClosed) return;
+        if (_requesterKey != null) CryptographicOperations.ZeroMemory(_requesterKey);
         _requesterKey = key;
         SendPlain(new PairConfirmMsg { Proof = SyncCrypto.ConfirmProof(key, myId) });
     }
@@ -497,6 +521,8 @@ internal sealed class SyncConnection
         switch (Responder.Check(c.Proof, SyncClock.NowMs))
         {
             case PinCheck.Ok:
+                // Check() already burned the code (1 success = code spent); the
+                // key survives — it becomes THE pairing key.
                 SendPlain(new PairOkMsg { Proof = Responder.OkProof() });
                 var key = Responder.Key!;
                 Pairing = PairRole.None;
@@ -504,14 +530,19 @@ internal sealed class SyncConnection
                 _svc.OnPaired(this, key);
                 BeginAuth(key);
                 return;
-            case PinCheck.BadPin:
+            case PinCheck.BadCode:
                 SendPlain(new ErrorMsg { Code = SyncErrors.PairBadPin });
                 return;
             case PinCheck.Locked:
+                // 3rd wrong proof: Check() burned code AND key (K-26).
+                Pairing = PairRole.None;
+                Responder = null;
                 _svc.OnPairingFailed(this, SyncErrors.PairLocked, closed: true);
                 Close(SyncErrors.PairLocked);
                 return;
             default:
+                Pairing = PairRole.None;
+                Responder = null;
                 _svc.OnPairingFailed(this, SyncErrors.PairExpired, closed: true);
                 Close(SyncErrors.PairExpired);
                 return;

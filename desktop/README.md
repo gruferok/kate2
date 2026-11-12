@@ -38,7 +38,7 @@ dotnet test tests\Emo.Core.Tests
 |---|---|
 | `src/Emo.Core` | Ядро, `net8.0`, без UI. VK-клиент: подпись `sig`, повторы с паузой, обновление токена, пагинация по `PageCursor`, разбор `catalog.*`. Вход (2FA, капча). Парсер m3u8, AES-128, демультиплексор MPEG-TS → ADTS/MP3. Логика очереди, имена файлов, хранилище JSON. |
 | `src/Emo.Desktop` | WPF-приложение, `net8.0-windows10.0.19041.0`. Плеер + SMTC, загрузки, кэш обложек, DPAPI, окна и экраны. |
-| `tests/Emo.Core.Tests` | xUnit, 117 тестов. |
+| `tests/Emo.Core.Tests` | xUnit, 199 тестов (152 [Fact] + 47 [InlineData]). |
 
 ## Данные
 

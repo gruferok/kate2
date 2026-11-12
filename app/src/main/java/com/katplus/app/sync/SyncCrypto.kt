@@ -2,6 +2,7 @@ package com.katplus.app.sync
 
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -10,10 +11,17 @@ import javax.crypto.spec.SecretKeySpec
  * Pure JVM so it is unit-tested against the doc's Python-computed vectors.
  */
 object SyncCrypto {
-    const val PBKDF2_ITERATIONS = 100_000
+    const val PBKDF2_ITERATIONS = 200_000
     const val KEY_BYTES = 32
     private const val PAIR_PREFIX = "EMO-PAIR1"
     private const val FRAME_PREFIX = "EMO1"
+
+    /**
+     * Pairing-code alphabet: 32 chars without 0/1/I/O, 8 positions = 40 bits
+     * of entropy. Wire/normal form is 8 bare chars; the UI shows XXXX-XXXX.
+     */
+    const val PAIR_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    const val PAIR_CODE_LENGTH = 8
 
     private val random = SecureRandom()
 
@@ -23,7 +31,25 @@ object SyncCrypto {
         return b.toHex()
     }
 
-    fun randomPin(): String = random.nextInt(1_000_000).toString().padStart(6, '0')
+    /** Uniform 8-char code from a CSPRNG over [PAIR_CODE_ALPHABET] (no modulo bias). */
+    fun randomPairCode(): String = buildString(PAIR_CODE_LENGTH) {
+        repeat(PAIR_CODE_LENGTH) { append(PAIR_CODE_ALPHABET[random.nextInt(PAIR_CODE_ALPHABET.length)]) }
+    }
+
+    /** UI form of a code: "XXXXXXXX" -> "XXXX-XXXX". */
+    fun formatPairCode(code: String): String =
+        if (code.length == PAIR_CODE_LENGTH) code.substring(0, 4) + "-" + code.substring(4) else code
+
+    /**
+     * Canonical form of user input: trims, drops '-' and spaces, uppercases
+     * (Locale.ROOT). Returns null unless the result is exactly [PAIR_CODE_LENGTH]
+     * chars of [PAIR_CODE_ALPHABET] — so 0/1/I/O and wrong lengths are rejected
+     * before any KDF work. The derived key must be fed THIS form.
+     */
+    fun normalizePairCode(input: String): String? {
+        val s = input.trim().replace("-", "").replace(" ", "").uppercase(Locale.ROOT)
+        return s.takeIf { it.length == PAIR_CODE_LENGTH && it.all { ch -> ch in PAIR_CODE_ALPHABET } }
+    }
 
     fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
@@ -38,8 +64,8 @@ object SyncCrypto {
      */
     fun pbkdf2Sha256(password: ByteArray, salt: ByteArray, iterations: Int, dkLen: Int): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
-        // An empty key is rejected by SecretKeySpec; PINs are never empty but
-        // keep the primitive total.
+        // An empty key is rejected by SecretKeySpec; pairing codes are never
+        // empty but keep the primitive total.
         mac.init(SecretKeySpec(if (password.isEmpty()) ByteArray(1) else password, "HmacSHA256"))
         val hLen = 32
         val blocks = (dkLen + hLen - 1) / hLen

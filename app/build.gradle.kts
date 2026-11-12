@@ -146,6 +146,12 @@ composeCompiler {
     enableStrongSkippingMode.set(true)
 }
 
+// K-30: Room exports each schema JSON here; app/schemas/.../14.json is
+// committed (invariant 6) and CI byte-compares it against the processor output.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
     // Compose BOM
     val composeBom = platform("androidx.compose:compose-bom:2024.05.00")

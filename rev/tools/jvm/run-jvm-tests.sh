@@ -58,6 +58,7 @@ PROD=(
     app/src/main/java/com/katplus/app/service/MediaCommandBus.kt
     app/src/main/java/com/katplus/app/sync/ClockSync.kt
     app/src/main/java/com/katplus/app/sync/FollowSync.kt
+    app/src/main/java/com/katplus/app/sync/PairingResponder.kt
     app/src/main/java/com/katplus/app/sync/PeerConnection.kt
     app/src/main/java/com/katplus/app/sync/SyncCrypto.kt
     app/src/main/java/com/katplus/app/sync/SyncPlayerBridge.kt
@@ -74,6 +75,7 @@ TESTS=(
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
     app/src/test/java/com/katplus/app/sync/ClockAndFollowTest.kt
+    app/src/test/java/com/katplus/app/sync/PairingResponderTest.kt
     app/src/test/java/com/katplus/app/sync/SecureChannelTest.kt
     app/src/test/java/com/katplus/app/sync/SyncCryptoTest.kt
 )
@@ -89,6 +91,7 @@ TEST_CLASSES=(
     com.katplus.app.sync.ClockSyncTest
     com.katplus.app.sync.FollowSyncTest
     com.katplus.app.sync.SyncCodecTest
+    com.katplus.app.sync.PairingResponderTest
     com.katplus.app.sync.SecureChannelTest
     com.katplus.app.sync.SyncCryptoTest
 )

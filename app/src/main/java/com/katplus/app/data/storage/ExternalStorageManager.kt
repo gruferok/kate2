@@ -1,11 +1,14 @@
 package com.katplus.app.data.storage
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import com.katplus.app.data.log.AppLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -64,20 +67,37 @@ class ExternalStorageManager @Inject constructor(
      * `/sdcard/EMO/`. On API 30+ this is MANAGE_EXTERNAL_STORAGE; on older
      * versions we assume the install-time WRITE_EXTERNAL_STORAGE grant.
      */
+    /**
+     * K-12: on API 24–29 this is NOT automatically granted — WRITE_EXTERNAL_
+     * STORAGE is a dangerous permission that must be requested at runtime (and
+     * requestLegacyExternalStorage keeps the /sdcard/EMO tree usable on API 29).
+     * Only API 30+ uses the MANAGE_EXTERNAL_STORAGE toggle.
+     */
     fun hasPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
-            // Legacy permission, granted at install time on API < 30
-            true
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
         }
     }
 
+    /** API < 30 must ask via the runtime-permission dialog, not the All-files settings screen. */
+    val needsRuntimePermissionRequest: Boolean
+        get() = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+
+    /** Legacy pair to request together on API 24–29 (write implies read, ask for both). */
+    val legacyPermissions: Array<String>
+        get() = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+
     /**
      * Intent that opens the system settings screen where the user can grant
-     * "All files access" for our app. Call from an Activity context via
-     * `startActivity(...)`. Falls back to the generic All-Files screen if the
-     * package-specific one is unavailable.
+     * "All files access" for our app (API 30+). Call from an Activity context
+     * via `startActivity(...)`. Falls back to the generic All-Files screen if
+     * the package-specific one is unavailable. K-12: on API 24–29 do NOT use
+     * this — launch the runtime READ/WRITE_EXTERNAL_STORAGE request instead
+     * ([needsRuntimePermissionRequest]); the app-details screen is kept only
+     * as a last-resort fallback.
      */
     fun requestPermissionIntent(): Intent {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -106,7 +126,7 @@ class ExternalStorageManager @Inject constructor(
      */
     fun ensureLayout(): Boolean {
         if (!hasPermission()) {
-            appLogger.w(TAG, "ensureLayout: skipped, MANAGE_EXTERNAL_STORAGE not granted")
+            appLogger.w(TAG, "ensureLayout: skipped, storage permission not granted")
             return false
         }
         return try {

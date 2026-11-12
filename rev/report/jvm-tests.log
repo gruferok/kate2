@@ -1,14 +1,14 @@
-JVM test harness — 2026-11-12T12:08:36Z
+JVM test harness — 2026-11-12T13:47:14Z
 kotlinc: info: kotlinc-jvm 2.4.21 (JRE 25.0.2+10-LTS)
 java   : openjdk version "25.0.2" 2026-01-20 LTS
-module : 0a7beb1
+module : 1c2aba6
 
 == 1/4 local dependencies
   coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
   provenance -> /home/user/kate2/rev/tools/jvm/libs/PROVENANCE.txt
 
-== 2/4 compiling 21 production files + 10 test classes
-  ok: 149 classes
+== 2/4 compiling 22 production files + 11 test classes
+  ok: 152 classes
 
 == 3/4 gson compat vs gson's own tokenizer
 gson compat self-test: checks=78 differences=0
@@ -95,6 +95,10 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SyncCodecTest.readLineLimited_splitsAndBounds
   PASS  SyncCodecTest.sanitize_movesIndexPastUnplayableStart
   PASS  SyncCodecTest.stateMessage_roundTripsThroughSignedFrame
+  PASS  PairingResponderTest.generation_isFreshCodeAndNoncePerSession
+  PASS  PairingResponderTest.rightCode_ok_burnsCodeKeepsKey
+  PASS  PairingResponderTest.thirdWrongProof_locksAndBurnsCodeAndKey
+  PASS  PairingResponderTest.ttl_fiveMinutesFromGeneration
   PASS  SecureChannelTest.frameFromOtherSession_failsMac
   PASS  SecureChannelTest.reflectedOwnFrame_failsMac
   PASS  SecureChannelTest.reorderedOlderFrame_isRejected
@@ -103,13 +107,15 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SecureChannelTest.staleTimestamp_isDroppedNotFatal
   PASS  SecureChannelTest.tamperedPayload_failsMac
   PASS  SyncCryptoTest.frameMac_matchesDocVectors
+  PASS  SyncCryptoTest.pairCode_isEightAlphabetChars
+  PASS  SyncCryptoTest.pairCode_kdfVector_codeSaltHexIterations
+  PASS  SyncCryptoTest.pairCode_normalizationAndFormat
   PASS  SyncCryptoTest.pairingKey_matchesDocVector
   PASS  SyncCryptoTest.pbkdf2_rfcStyleSanity
-  PASS  SyncCryptoTest.pin_isSixDigits
   PASS  SyncCryptoTest.proofs_matchDocVector
   PASS  SyncCryptoTest.salt_isOrderedByIdButNoncesKeepRoleOrder
 
-passed=93 failed=0
+passed=99 failed=0
 RESULT: OK
 
 == summary

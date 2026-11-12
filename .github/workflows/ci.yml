@@ -1,6 +1,6 @@
 name: CI
 
-# Real build + unit tests + APK.
+# Real build + unit tests + APKs + desktop tests + spoof-source audit.
 #
 # This is the only place the project can actually be built: it needs Gradle 8.14.3,
 # the Android SDK 34, NDK 30.0.14904198, CMake 3.22.1 and every AndroidX/Compose/
@@ -8,9 +8,13 @@ name: CI
 # reachable from the review sandbox, where only the JVM-only subset can be compiled
 # and tested (see rev/tools/jvm/ and rev/report/1_V15.md).
 #
-# Order matters: compile first (fastest signal), then the unit tests, then the APK —
+# Order matters: compile first (fastest signal), then the unit tests, then the APKs —
 # so a Kotlin error fails the run in a couple of minutes instead of after an NDK
 # download and a full native build.
+#
+# Test plan coverage (rev/report/consensus.md): #1/#13 (unit tests + harness parity),
+# #14 (release APK verification, K-41/K-03/K-11), #15 (vk_tls_spoof go vet+build),
+# #17 (dotnet build + xUnit on windows-latest).
 
 on:
   push:
@@ -25,6 +29,8 @@ concurrency:
 
 permissions:
   contents: read
+  # K-30: the Room schema harvest step posts (and edits) one PR comment.
+  pull-requests: write
 
 env:
   GRADLE_OPTS: >-
@@ -34,7 +40,7 @@ env:
 
 jobs:
   build:
-    name: compile · test · assembleDebug
+    name: compile · test · assembleDebug · assembleRelease
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -100,11 +106,62 @@ jobs:
       - name: Compile Kotlin (debug)
         run: ./gradlew :app:compileDebugKotlin --stacktrace
 
+      # K-30: the Room processor exported app/schemas/**. If the schema is
+      # committed, it must match the codegen output byte for byte; the schema
+      # identityHash goes into the annotations for quick eyeballing.
+      - name: Room schema gate (K-30)
+        run: |
+          set -euo pipefail
+          SCHEMA_DIR=app/schemas
+          if [ ! -d "$SCHEMA_DIR" ]; then
+            echo "::error::K-30: Room exported no schema — check exportSchema + ksp room.schemaLocation"
+            exit 1
+          fi
+          for f in $(find "$SCHEMA_DIR" -name '*.json' | sort); do
+            echo "::notice::K-30 schema $f ($(stat -c%s "$f") bytes)"
+          done
+          HASH=$(python3 -c "import json,glob; [print(f, json.load(open(f))['identityHash']) for f in sorted(glob.glob('app/schemas/**/*.json', recursive=True))]")
+          echo "::notice::K-30 identityHash: $HASH"
+          if [ -n "$(git ls-files "$SCHEMA_DIR")" ]; then
+            git add -A -- "$SCHEMA_DIR"
+            git diff --cached --exit-code -- "$SCHEMA_DIR" \
+              || { echo "::error::K-30: committed app/schemas does not match the Room codegen output (byte diff above)"; exit 1; }
+            echo "::notice::K-30: committed schema matches the Room output byte for byte"
+          else
+            echo "::notice::K-30: schema not committed yet — see the PR comment for its content"
+          fi
+
+      # K-30 harvest: until app/schemas is committed, dump the generated JSON into
+      # one PR comment (edited in place on every push) so it can be committed.
+      - name: Room schema harvest (PR comment)
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          JSON=$(find app/schemas -name '*.json' | sort | head -1)
+          {
+            echo "<!-- room-schema-harvest -->"
+            echo "Room schema export (commit this as \`$JSON\`):"
+            echo '```json'
+            cat "$JSON"
+            echo '```'
+          } > /tmp/schema-comment.md
+          gh pr comment ${{ github.event.pull_request.number }} --edit-last --body-file /tmp/schema-comment.md \
+            || gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/schema-comment.md
+
       # 2. JVM unit tests: app/src/test (junit:junit:4.13.2). One class,
       #    HeadlessQueueLogicTest, needs androidx.media3 on the classpath and so can
       #    only run here. Reports are uploaded even when the run fails.
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Unit test count
+        if: always()
+        run: |
+          COUNT=$(grep -ho 'tests="[0-9]*"' app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null \
+            | awk -F'"' '{s+=$2} END {print s+0}')
+          echo "::notice::Android unit tests: $COUNT"
 
       - name: Upload test report
         if: always()
@@ -117,11 +174,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # 3. The APK itself: native libmp3lame for arm64-v8a/armeabi-v7a/x86_64 plus
+      # 3. The APKs: native libmp3lame for arm64-v8a/armeabi-v7a/x86_64 plus
       #    the Kotlin/Compose output. Debug signing uses the runner's generated
-      #    debug keystore; the release type is not built here because its
-      #    signingConfig points at ~/.android/debug.keystore (K-41 territory — a
-      #    real keystore has to replace it before distribution).
+      #    debug keystore; the release type signs with releaseLocal which still
+      #    falls back to a debug keystore (K-41 residual — a real release keystore
+      #    is the owner's step). debuggable=false is the point of the release type.
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
@@ -133,6 +190,110 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Assemble release APK (K-41)
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      # Test plan #14: verify the release APK and report its size. Checks:
+      #   K-41 debuggable=false  ·  K-03 no katplus-auth in the manifest
+      #   K-11 no libvk_tls_spoof.so, libmp3lame.so present for all 3 ABIs
+      - name: Verify release APK (K-41 / K-03 / K-11)
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          AAPT2="$ANDROID_HOME/build-tools/34.0.0/aapt2"
+          "$AAPT2" dump xmltree "$APK" AndroidManifest.xml > /tmp/rel-manifest.txt
+          if grep -E 'android:debuggable.*0xffffffff' /tmp/rel-manifest.txt; then
+            echo "::error::K-41: debuggable=true in the release manifest"; exit 1
+          fi
+          if grep -q 'katplus-auth' /tmp/rel-manifest.txt; then
+            echo "::error::K-03: katplus-auth deep link is still present in the release manifest"; exit 1
+          fi
+          if unzip -l "$APK" | grep -q 'libvk_tls_spoof'; then
+            echo "::error::K-11: libvk_tls_spoof.so is packaged into the release APK"; exit 1
+          fi
+          LAME=$(unzip -l "$APK" | grep -cE 'lib/[^/]+/libmp3lame\.so' || true)
+          if [ "$LAME" -lt 3 ]; then
+            echo "::error::K-11: libmp3lame.so missing for some ABIs (found $LAME, want 3)"; exit 1
+          fi
+          BYTES=$(stat -c%s "$APK")
+          MB=$(python3 -c "print(f'{$BYTES/1048576:.1f}')")
+          echo "::notice::K-41: release APK ${MB} MB ($BYTES bytes) — debuggable=false, no katplus-auth, no libvk_tls_spoof, libmp3lame x$LAME (old APK with the spoof lib was 45.5 MB)"
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Stop Gradle daemons
         if: always()
         run: ./gradlew --stop || true
+
+  # Test plan #17: the desktop app is .NET 8 WPF; Emo.Core and the xUnit suite
+  # build and run fine on windows-latest.
+  desktop:
+    name: dotnet build · xUnit (windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: dotnet build (Release)
+        shell: bash
+        run: dotnet build desktop/ -c Release
+
+      - name: dotnet test (xUnit)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet test desktop/ -c Release --no-build | tee /tmp/dotnet-test.log
+          PASSED=$(grep -oE 'Passed:[[:space:]]+[0-9]+' /tmp/dotnet-test.log | awk '{s+=$2} END {print s+0}')
+          FAILED=$(grep -oE 'Failed:[[:space:]]+[0-9]+' /tmp/dotnet-test.log | awk '{s+=$2} END {print s+0}')
+          echo "::notice::desktop xUnit: passed=$PASSED failed=$FAILED"
+          if [ "$FAILED" -ne 0 ]; then
+            echo "::error::#17: $FAILED desktop test(s) failed"; exit 1
+          fi
+
+  # Test plan #15: the vk_tls_spoof sources must stay a healthy Go module even
+  # though the production build goes through NDK/cgo (compile_all.sh). Needs
+  # jni.h for the cgo preamble — provided by the JDK. The .so is NOT built here
+  # and CI does not enable -PincludeTlsSpoof (K-11).
+  spoof-audit:
+    name: vk_tls_spoof go vet · build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (jni.h for cgo)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: native/vk_tls_spoof/go.mod
+
+      - name: go vet + go build
+        working-directory: native/vk_tls_spoof
+        run: |
+          set -euo pipefail
+          export CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
+          go vet ./...
+          go build ./...
+          echo "::notice::#15: vk_tls_spoof go vet + go build OK"
+          echo "::notice::#15 sources:"
+          find . -name '*.go' | sort | sed 's|^|::notice::  |'

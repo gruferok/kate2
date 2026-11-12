@@ -274,28 +274,43 @@ fun LibraryScreen(
             )
         }
 
-        // Raised when the user tries to cache without "All files access". Without
+        // Raised when the user tries to cache without storage access. Without
         // it the visible /sdcard/EMO/ folder is never created and tracks land in
-        // the invisible internal cache. Offer to grant the special permission.
+        // the invisible internal cache. Offer to grant the permission — K-12:
+        // the All-files screen is API 30+ only; 24–29 need the runtime dialog.
         val storagePrompt by viewModel.storagePermissionPrompt.collectAsStateWithLifecycle()
         if (storagePrompt) {
             val ctx = androidx.compose.ui.platform.LocalContext.current
+            val storagePermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+            ) { viewModel.refreshStoragePermission() }
+            val runtimePermMode = viewModel.needsRuntimeStoragePermission
             AlertDialog(
                 onDismissRequest = { viewModel.dismissStoragePermissionPrompt() },
                 containerColor = Layer,
                 title = { Text("Нужен доступ к файлам", color = White, fontWeight = FontWeight.Bold) },
                 text = {
                     Text(
-                        "Чтобы треки скачивались в видимую папку /sdcard/EMO/, включите «Доступ ко всем файлам». " +
-                        "Без него папка не создаётся, а треки уходят во внутренний кэш и пропадают при его очистке. " +
-                        "После выдачи доступа уже скачанное перенесётся в EMO автоматически.",
+                        if (runtimePermMode) {
+                            "Чтобы треки скачивались в видимую папку /sdcard/EMO/, разрешите доступ к хранилищу. " +
+                            "Без него папка не создаётся, а треки уходят во внутренний кэш и пропадают при его очистке. " +
+                            "После выдачи доступа уже скачанное перенесётся в EMO автоматически."
+                        } else {
+                            "Чтобы треки скачивались в видимую папку /sdcard/EMO/, включите «Доступ ко всем файлам». " +
+                            "Без него папка не создаётся, а треки уходят во внутренний кэш и пропадают при его очистке. " +
+                            "После выдачи доступа уже скачанное перенесётся в EMO автоматически."
+                        },
                         color = Gray
                     )
                 },
                 confirmButton = {
                     TextButton(onClick = {
                         viewModel.dismissStoragePermissionPrompt()
-                        runCatching { ctx.startActivity(viewModel.requestExternalStoragePermissionIntent()) }
+                        if (runtimePermMode) {
+                            storagePermLauncher.launch(viewModel.legacyStoragePermissions)
+                        } else {
+                            runCatching { ctx.startActivity(viewModel.requestExternalStoragePermissionIntent()) }
+                        }
                     }) { Text("Выдать доступ", color = Blush) }
                 },
                 dismissButton = {
@@ -651,11 +666,20 @@ private fun SettingsDialog(
                         }
                     }
                     if (!storageReady) {
+                        // K-12: API 24–29 take the runtime READ/WRITE request;
+                        // API 30+ open the "All files access" settings screen.
+                        val storagePermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                            androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+                        ) { viewModel.refreshStoragePermission() }
                         TextButton(onClick = {
-                            // Returns an Intent — launch from the Compose context.
-                            try {
-                                context.startActivity(viewModel.requestExternalStoragePermissionIntent())
-                            } catch (_: Exception) { /* user cancelled / unsupported */ }
+                            if (viewModel.needsRuntimeStoragePermission) {
+                                storagePermLauncher.launch(viewModel.legacyStoragePermissions)
+                            } else {
+                                // Returns an Intent — launch from the Compose context.
+                                try {
+                                    context.startActivity(viewModel.requestExternalStoragePermissionIntent())
+                                } catch (_: Exception) { /* user cancelled / unsupported */ }
+                            }
                         }) {
                             Text("Разрешить", color = Blush)
                         }

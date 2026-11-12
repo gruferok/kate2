@@ -210,10 +210,10 @@
                                 <ColumnDefinition Width="220" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBox x:Name="PinBox" Style="{StaticResource LoginTextBox}" Tag="PIN из 6 цифр" MinHeight="48" FontSize="22"
-                                     Foreground="{StaticResource WhiteBrush}" Padding="12,0" MaxLength="7"
+                            <TextBox x:Name="PinBox" Style="{StaticResource LoginTextBox}" Tag="Код XXXX-XXXX" MinHeight="48" FontSize="22"
+                                     Foreground="{StaticResource WhiteBrush}" Padding="12,0" MaxLength="9"
                                      Text="{Binding PinInput, UpdateSourceTrigger=PropertyChanged}"
-                                     IsVisibleChanged="OnPinBoxVisibleChanged" PreviewTextInput="OnPinPreviewTextInput">
+                                     IsVisibleChanged="OnPinBoxVisibleChanged">
                                 <TextBox.InputBindings>
                                     <KeyBinding Key="Enter" Command="{Binding SubmitCommand}" />
                                 </TextBox.InputBindings>

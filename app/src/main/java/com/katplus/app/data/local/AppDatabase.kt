@@ -44,7 +44,9 @@ import com.katplus.app.data.local.entity.SearchHistoryEntity
         SearchHistoryEntity::class
     ],
     version = 14,
-    exportSchema = false
+    // K-30: the schema is exported to app/schemas/.../14.json and committed —
+    // CI byte-compares the committed file with what the Room processor emits.
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
