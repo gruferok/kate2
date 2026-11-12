@@ -9,15 +9,42 @@ namespace Emo.Core.Sync;
 /// </summary>
 public static class SyncCrypto
 {
-    public const int Pbkdf2Iterations = 100_000;
+    public const int Pbkdf2Iterations = 200_000;
     public const int KeyBytes = 32;
     private const string PairPrefix = "EMO-PAIR1";
     private const string FramePrefix = "EMO1";
 
+    /// <summary>Pairing-code alphabet: 32 chars without 0/1/I/O, 8 positions = 40 bits of entropy.</summary>
+    public const string PairCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    public const int PairCodeLength = 8;
+
     public static string RandomHex(int bytes = 16) => ToHex(RandomNumberGenerator.GetBytes(bytes));
 
-    /// <summary>Uniform 000000–999999 from a CSPRNG (no modulo bias).</summary>
-    public static string RandomPin() => RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
+    /// <summary>Uniform 8-char code from a CSPRNG over <see cref="PairCodeAlphabet"/> (no modulo bias).</summary>
+    public static string RandomPairCode()
+    {
+        Span<char> chars = stackalloc char[PairCodeLength];
+        for (int i = 0; i < chars.Length; i++)
+            chars[i] = PairCodeAlphabet[RandomNumberGenerator.GetInt32(PairCodeAlphabet.Length)];
+        return new string(chars);
+    }
+
+    /// <summary>UI form of a code: "XXXXXXXX" -> "XXXX-XXXX".</summary>
+    public static string FormatPairCode(string code) =>
+        code.Length == PairCodeLength ? code[..4] + "-" + code[4..] : code;
+
+    /// <summary>
+    /// Canonical form of user input: trims, drops '-' and spaces, uppercases
+    /// (InvariantCulture). Returns null unless the result is exactly
+    /// <see cref="PairCodeLength"/> chars of <see cref="PairCodeAlphabet"/> —
+    /// so 0/1/I/O and wrong lengths are rejected before any KDF work. The
+    /// derived key must be fed THIS form.
+    /// </summary>
+    public static string? NormalizePairCode(string input)
+    {
+        var s = (input ?? "").Trim().Replace("-", "").Replace(" ", "").ToUpperInvariant();
+        return s.Length == PairCodeLength && s.All(PairCodeAlphabet.Contains) ? s : null;
+    }
 
     public static byte[] HmacSha256(byte[] key, string data) => HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(data));
 
@@ -121,25 +148,28 @@ public sealed class SecureChannel
     }
 }
 
-public enum PinCheck { Ok, BadPin, Locked, Expired }
+public enum PinCheck { Ok, BadCode, Locked, Expired }
 
 /// <summary>
-/// Responder side of one pairing (section 4): owns the PIN, its 120 s
-/// validity and the 3-attempt lock. The key is derived once from our own PIN
-/// when the challenge goes out, so each proof check is a single HMAC.
+/// Responder side of one pairing (section 4): owns the code, its generation-time
+/// TTL and the 3-attempt lock. The key is derived once from our own code when
+/// the challenge goes out, so each proof check is a single HMAC. The code is
+/// burned from memory the moment it is spent (success, 3rd failure or expiry).
+/// Mirrors com.katplus.app.sync.PairingResponder on Android — the two must
+/// agree rule for rule.
 /// </summary>
 public sealed class PairingResponder
 {
     private readonly long _issuedAt;
     private int _failures;
 
-    public PairingResponder(string myId, string requesterId, string requesterNonce, long nowMs, string? pin = null, string? responderNonce = null)
+    public PairingResponder(string myId, string requesterId, string requesterNonce, long nowMs, string? code = null, string? responderNonce = null)
     {
         MyId = myId;
         RequesterId = requesterId;
         RequesterNonce = requesterNonce;
         ResponderNonce = responderNonce ?? SyncCrypto.RandomHex();
-        Pin = pin ?? SyncCrypto.RandomPin();
+        Code = code ?? SyncCrypto.RandomPairCode();
         _issuedAt = nowMs;
     }
 
@@ -147,26 +177,42 @@ public sealed class PairingResponder
     public string RequesterId { get; }
     public string RequesterNonce { get; }
     public string ResponderNonce { get; }
-    public string Pin { get; }
+    /// <summary>The 8-char code; emptied by the burn paths — display copies keep their own string.</summary>
+    public string Code { get; private set; }
     public byte[]? Key { get; private set; }
     public bool Finished { get; private set; }
 
-    public bool IsExpired(long nowMs) => nowMs - _issuedAt > SyncProtocol.PinValidityMs;
+    public bool IsExpired(long nowMs) => nowMs - _issuedAt > SyncProtocol.PairCodeTtlMs;
 
     /// <summary>Slow (PBKDF2): call off the UI thread.</summary>
-    public void DeriveKey() => Key ??= SyncCrypto.DeriveKey(Pin, RequesterId, MyId, RequesterNonce, ResponderNonce);
+    public void DeriveKey() => Key ??= SyncCrypto.DeriveKey(Code, RequesterId, MyId, RequesterNonce, ResponderNonce);
 
+    /// <summary>
+    /// Constant-time proof check. The 3rd wrong proof burns code AND key and
+    /// returns <see cref="PinCheck.Locked"/>; success burns the code immediately
+    /// (the key survives — it becomes THE pairing key). Expiry burns everything.
+    /// </summary>
     public PinCheck Check(string proof, long nowMs)
     {
-        if (IsExpired(nowMs)) return PinCheck.Expired;
+        if (Finished || Code.Length == 0) return PinCheck.BadCode; // a spent code is dead
+        if (IsExpired(nowMs)) { Burn(); return PinCheck.Expired; }
         DeriveKey();
         if (SyncCrypto.ConstantTimeEquals(SyncCrypto.ConfirmProof(Key!, RequesterId), (proof ?? "").ToLowerInvariant()))
         {
             Finished = true;
+            Code = "";
             return PinCheck.Ok;
         }
-        return ++_failures >= SyncProtocol.MaxPinAttempts ? PinCheck.Locked : PinCheck.BadPin;
+        if (++_failures >= SyncProtocol.MaxPairAttempts) { Burn(); return PinCheck.Locked; }
+        return PinCheck.BadCode;
     }
 
     public string OkProof() => SyncCrypto.OkProof(Key!, MyId);
+
+    /// <summary>Lockout/expiry path: drop the code and zero the derived key.</summary>
+    public void Burn()
+    {
+        Code = "";
+        if (Key != null) { CryptographicOperations.ZeroMemory(Key); Key = null; }
+    }
 }

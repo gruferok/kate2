@@ -115,7 +115,7 @@ public sealed class SyncService : ObservableObject, IDisposable
 
     public bool HasDevices => Devices.Count > 0;
 
-    /// <summary>Current pairing dialog (PIN shown or PIN entry), null when none.</summary>
+    /// <summary>Current pairing dialog (code shown or code entry), null when none.</summary>
     public SyncPrompt? Prompt
     {
         get => _prompt;
@@ -1168,7 +1168,7 @@ public sealed class SyncService : ObservableObject, IDisposable
     {
         if (c.Pairing == SyncConnection.PairRole.Responder && c.Responder != null)
         {
-            Prompt = new SyncPrompt(this, c, c.PeerName, SyncPromptMode.ShowPin) { Pin = c.Responder.Pin };
+            Prompt = new SyncPrompt(this, c, c.PeerName, SyncPromptMode.ShowPin) { Pin = c.Responder.Code };
             BringDevicesToFront();
         }
         else if (c.Pairing == SyncConnection.PairRole.Requester)
@@ -1193,7 +1193,7 @@ public sealed class SyncService : ObservableObject, IDisposable
         {
             Prompt.Mode = SyncPromptMode.EnterPin;
             Prompt.PinInput = "";
-            Prompt.Error = "Неверный PIN — проверьте код на телефоне и попробуйте ещё раз";
+            Prompt.Error = "Неверный код — проверьте код на телефоне и попробуйте ещё раз";
             return;
         }
         if (Prompt?.Connection == c) Prompt = null;
@@ -1214,10 +1214,12 @@ public sealed class SyncService : ObservableObject, IDisposable
 
     internal async Task SubmitPinAsync(SyncPrompt p)
     {
-        var pin = new string((p.PinInput ?? "").Where(char.IsAsciiDigit).ToArray());
-        if (pin.Length != 6)
+        // Normalize before any KDF: trim, drop '-'/' ', uppercase, validate the
+        // 8-char alphabet without 0/1/I/O (docs section 4).
+        var pin = SyncCrypto.NormalizePairCode(p.PinInput ?? "");
+        if (pin == null)
         {
-            p.Error = "PIN — 6 цифр";
+            p.Error = "Код — 8 символов из алфавита без 0/1/I/O (XXXX-XXXX)";
             return;
         }
         if (p.Connection == null || p.Connection.IsClosed)
@@ -1280,7 +1282,7 @@ public sealed class SyncService : ObservableObject, IDisposable
 
 public enum SyncPromptMode { Waiting, ShowPin, EnterPin }
 
-/// <summary>The pairing card: PIN shown (we are the responder) or PIN entry (we are the requester).</summary>
+/// <summary>The pairing card: code shown (we are the responder) or code entry (we are the requester).</summary>
 public sealed class SyncPrompt : ObservableObject
 {
     private readonly SyncService _svc;
@@ -1333,12 +1335,12 @@ public sealed class SyncPrompt : ObservableObject
 
     public string Hint => _mode switch
     {
-        SyncPromptMode.ShowPin => "Введите этот код на другом устройстве. Код действует 2 минуты.",
-        SyncPromptMode.EnterPin => $"Введите 6-значный PIN, который показан на «{_peerName}»",
+        SyncPromptMode.ShowPin => "Введите этот код на другом устройстве. Код действует 5 минут.",
+        SyncPromptMode.EnterPin => $"Введите 8-значный код (XXXX-XXXX), который показан на «{_peerName}»",
         _ => $"Ожидаем ответ от «{_peerName}»… Откройте EMO на телефоне."
     };
 
-    /// <summary>Raw 6 digits; <see cref="PinDisplay"/> is "123 456".</summary>
+    /// <summary>Raw 8-char code; <see cref="PinDisplay"/> is "XXXX-XXXX".</summary>
     public string? Pin
     {
         get => _pin;
@@ -1348,7 +1350,7 @@ public sealed class SyncPrompt : ObservableObject
         }
     }
 
-    public string PinDisplay => _pin is { Length: 6 } p ? p[..3] + " " + p[3..] : _pin ?? "";
+    public string PinDisplay => _pin == null ? "" : SyncCrypto.FormatPairCode(_pin);
 
     public string? PinInput { get => _pinInput; set => Set(ref _pinInput, value); }
     public string? Error { get => _error; set => Set(ref _error, value); }

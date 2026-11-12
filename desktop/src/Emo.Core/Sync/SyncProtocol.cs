@@ -26,8 +26,11 @@ public static class SyncProtocol
     public const int MaxUnauthConnections = 8;
     public const int AutoConnectMaxDelayMs = 1_500;
 
-    public const int PinValidityMs = 120_000;
-    public const int MaxPinAttempts = 3;
+    /// <summary>Pairing code TTL: 5 minutes from generation (docs section 4).</summary>
+    public const int PairCodeTtlMs = 300_000;
+    public const int MaxPairAttempts = 3;
+    /// <summary>Pairing handshake version carried in `pv` (pair_request/pair_challenge).</summary>
+    public const int PairingVersion = 2;
 
     public const long TsWindowMs = 120_000;
 
@@ -60,6 +63,7 @@ public static class SyncErrors
     public const string PairExpired = "pair_expired";
     public const string PairBusy = "pair_busy";
     public const string PairRejected = "pair_rejected";
+    public const string PairIncompatible = "pair_incompatible";
     public const string UnknownType = "unknown_type";
     public const string BadRequest = "bad_request";
     public const string NotReady = "not_ready";
@@ -80,11 +84,12 @@ public static class SyncErrors
         AuthFailed or BadMac => "Ключ сопряжения не подошёл — сопрягите устройства заново",
         UnsupportedVersion => "Версии приложений несовместимы — обновите EMO",
         DuplicateConnection => "Повторное подключение закрыто",
-        PairBadPin => "Неверный PIN",
-        PairLocked => "Слишком много неверных PIN — начните сопряжение заново",
-        PairExpired => "PIN устарел — начните сопряжение заново",
+        PairBadPin => "Неверный код сопряжения",
+        PairLocked => "Слишком много неверных попыток — начните сопряжение заново",
+        PairExpired => "Код сопряжения устарел — начните сопряжение заново",
         PairBusy => "На устройстве уже идёт другое сопряжение",
         PairRejected => "Откройте EMO на телефоне и повторите сопряжение",
+        PairIncompatible => "Версия сопряжения не совпадает — обновите EMO на обоих устройствах",
         NotReady => "Плеер на устройстве сейчас недоступен — откройте EMO",
         LocalTrack => "Локальный трек недоступен на другом устройстве",
         NothingPlaying => "На устройстве ничего не играет",

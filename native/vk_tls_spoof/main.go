@@ -4,35 +4,14 @@ package main
 #include <jni.h>
 #include <stdlib.h>
 
-// Forward declaration of the Go function
-extern char* go_execute_request(const char* url, const char* method, const char* headersJson, const char* body);
-
-// JNI wrapper that handles the JVM object conversions
-JNIEXPORT jstring JNICALL Java_com_katplus_app_data_remote_NativeVkClient_ExecuteRequest(JNIEnv *env, jobject thiz, jstring url, jstring method, jstring headersJson, jstring body) {
-    const char *c_url = (*env)->GetStringUTFChars(env, url, NULL);
-    const char *c_method = (*env)->GetStringUTFChars(env, method, NULL);
-    const char *c_headers = (*env)->GetStringUTFChars(env, headersJson, NULL);
-    const char *c_body = (body != NULL) ? (*env)->GetStringUTFChars(env, body, NULL) : NULL;
-
-    char *result = go_execute_request(c_url, c_method, c_headers, c_body);
-
-    if (c_url) (*env)->ReleaseStringUTFChars(env, url, c_url);
-    if (c_method) (*env)->ReleaseStringUTFChars(env, method, c_method);
-    if (c_headers) (*env)->ReleaseStringUTFChars(env, headersJson, c_headers);
-    if (c_body) (*env)->ReleaseStringUTFChars(env, body, c_body);
-
-    jstring j_result = (*env)->NewStringUTF(env, result);
-    free(result);
-    return j_result;
-}
+// The JNI wrapper itself lives in jni_bridge.c — with //export present the
+// preamble is duplicated into two generated files, so it may only declare.
 */
 import "C"
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -76,20 +55,22 @@ func performRequest(urlStr, method, headersJson, body string) (string, error) {
 
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := net.DialContext(ctx, network, addr)
+			// net.Dialer.DialContext, not the removed net.DialContext package
+			// function (gone as of Go 1.26) — same behaviour, works everywhere.
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}
-			uconn := utls.UClient{
-				Config: &tls.Config{ServerName: u.Hostname()},
-				Conn:   conn,
-			}
-			err = uconn.Hello(utls.HelloChrome_120)
+			// utls.UClient is a constructor in current utls (v1.x), not a
+			// struct literal — the old composite form predates it. It takes
+			// utls.Config (utls's own TLS config type).
+			uconn := utls.UClient(conn, &utls.Config{ServerName: u.Hostname()}, utls.HelloChrome_120)
+			err = uconn.Handshake()
 			if err != nil {
 				conn.Close()
 				return nil, err
 			}
-			return &uconn, nil
+			return uconn, nil
 		},
 	}
 

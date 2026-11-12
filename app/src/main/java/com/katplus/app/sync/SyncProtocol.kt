@@ -23,8 +23,11 @@ object SyncProtocol {
     const val UNAUTH_TIMEOUT_MS = 180_000L
     const val HELLO_TIMEOUT_MS = 10_000L
     const val TS_WINDOW_MS = 120_000L
-    const val PIN_VALIDITY_MS = 120_000L
-    const val MAX_PIN_ATTEMPTS = 3
+    /** Pairing code TTL: 5 minutes from generation (docs section 4). */
+    const val PAIR_CODE_TTL_MS = 300_000L
+    const val MAX_PAIR_ATTEMPTS = 3
+    /** Pairing handshake version carried in `pv` (pair_request/pair_challenge). */
+    const val PAIRING_VERSION = 2
     const val MAX_QUEUE_TRACKS = 150
     const val QUEUE_BEFORE = 50
     const val PLATFORM = "android"
@@ -102,6 +105,7 @@ object ErrorCodes {
     const val PAIR_EXPIRED = "pair_expired"
     const val PAIR_BUSY = "pair_busy"
     const val PAIR_REJECTED = "pair_rejected"
+    const val PAIR_INCOMPATIBLE = "pair_incompatible"
     const val UNKNOWN_TYPE = "unknown_type"
     const val BAD_REQUEST = "bad_request"
     const val NOT_READY = "not_ready"
@@ -113,11 +117,12 @@ object ErrorCodes {
     fun describe(code: String?): String = when (code) {
         NOT_PAIRED -> "Устройство забыло сопряжение — сопрягите заново"
         AUTH_FAILED, BAD_MAC -> "Ошибка проверки подлинности"
-        PAIR_BAD_PIN -> "Неверный PIN"
+        PAIR_BAD_PIN -> "Неверный код сопряжения"
         PAIR_LOCKED -> "Слишком много неверных попыток"
-        PAIR_EXPIRED -> "PIN устарел, начните заново"
+        PAIR_EXPIRED -> "Код сопряжения устарел, начните заново"
         PAIR_BUSY -> "Устройство уже сопрягается с другим"
         PAIR_REJECTED -> "Устройство сейчас не принимает сопряжение"
+        PAIR_INCOMPATIBLE -> "Версия сопряжения не совпадает — обновите EMO на обоих устройствах"
         NOT_READY -> "Плеер на другом устройстве недоступен"
         LOCAL_TRACK -> "Локальный трек недоступен на другом устройстве"
         NOTHING_PLAYING -> "На другом устройстве ничего не играет"
@@ -196,8 +201,8 @@ data class HelloMsg(
     val ts: Long
 )
 
-data class PairRequestMsg(val t: String = "pair_request", val nonce: String)
-data class PairChallengeMsg(val t: String = "pair_challenge", val nonce: String)
+data class PairRequestMsg(val t: String = "pair_request", val nonce: String, val pv: Int? = SyncProtocol.PAIRING_VERSION)
+data class PairChallengeMsg(val t: String = "pair_challenge", val nonce: String, val pv: Int? = SyncProtocol.PAIRING_VERSION)
 data class PairConfirmMsg(val t: String = "pair_confirm", val proof: String)
 data class PairOkMsg(val t: String = "pair_ok", val proof: String)
 data class ErrorMsg(val t: String = "error", val code: String, val message: String? = null)

@@ -63,11 +63,18 @@ class PeerConnection(
     // Pairing state (either role).
     @Volatile var pairRequesterNonce: String? = null
     @Volatile var pairResponderNonce: String? = null
-    @Volatile var pairPin: String? = null
-    @Volatile var pairPinIssuedAt: Long = 0
-    @Volatile var pairAttempts = 0
+    /** Responder role: the code + its TTL/lockout state (docs section 4). */
+    @Volatile var pairResponder: PairingResponder? = null
     @Volatile var pairPendingKey: ByteArray? = null
     @Volatile var isPairRequester = false
+
+    /** Drops every pairing secret this link holds (burn after lockout/expiry/cancel). */
+    fun burnPairingState() {
+        pairResponder?.burnAll()
+        pairResponder = null
+        pairPendingKey?.fill(0)
+        pairPendingKey = null
+    }
 
     val remoteHost: String? get() = socket.inetAddress?.hostAddress
 

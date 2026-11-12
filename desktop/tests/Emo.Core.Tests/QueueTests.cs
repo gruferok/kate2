@@ -30,6 +30,18 @@ public class QueueLogicTests
         Assert.Equal(2, calls);
     }
 
+    [Fact]
+    public void Shuffle_all_picks_skippable_bounded_to_queue_size()
+    {
+        // K-38: every draw yields the excluded current slot ("queue of all
+        // unavailable tracks"). The loop must stop after exactly `size` attempts
+        // and fall back to the deterministic next slot — never spin forever.
+        var calls = 0;
+        var idx = QueueLogic.NextIndex(4, 1, RepeatMode.Off, shuffle: true, manual: true, randomBelow: _ => { calls++; return 1; });
+        Assert.Equal(2, idx); // (1 + 1) % 4
+        Assert.Equal(4, calls);
+    }
+
     [Fact] public void Empty_queue_parks() => Assert.Equal(-1, QueueLogic.NextIndex(0, 0, RepeatMode.All, false, manual: true));
     [Fact] public void Previous_mid_queue_steps_back() => Assert.Equal(1, QueueLogic.PreviousIndex(3, 2, RepeatMode.Off));
     [Fact] public void Previous_at_head_repeatAll_wraps_to_tail() => Assert.Equal(2, QueueLogic.PreviousIndex(3, 0, RepeatMode.All));

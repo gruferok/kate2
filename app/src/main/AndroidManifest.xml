@@ -35,6 +35,10 @@
          `dataExtractionRules` (API 31+) expects <data-extraction-rules>.
          Pointing both at one file meant the modern path failed to parse and
          silently excluded nothing. Keep the two files' lists identical. -->
+    <!-- K-12: requestLegacyExternalStorage is honored on Android 10 (API 29)
+         devices even with a modern targetSdk, keeping the visible /sdcard/EMO
+         tree writable there; on Android 11+ it is ignored and the app uses
+         MANAGE_EXTERNAL_STORAGE instead. -->
     <application
         android:name="com.katplus.app.App"
         android:allowBackup="true"
@@ -43,6 +47,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.KatPlus">
 

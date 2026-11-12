@@ -79,9 +79,9 @@ data class SyncPeer(
 sealed class PairingUi {
     object Idle : PairingUi()
     data class Working(val text: String) : PairingUi()
-    /** Responder: show this PIN. */
-    data class ShowPin(val peerName: String, val pin: String) : PairingUi()
-    /** Requester: ask the user for the PIN shown on [peerName]. */
+    /** Responder: show this pairing code. */
+    data class ShowPin(val peerName: String, val code: String) : PairingUi()
+    /** Requester: ask the user for the code shown on [peerName]. */
     data class EnterPin(val peerName: String, val error: String? = null) : PairingUi()
     data class Done(val peerName: String) : PairingUi()
     data class Failed(val message: String) : PairingUi()
@@ -359,12 +359,14 @@ class LanSyncManager @Inject constructor(
                 }
             }
         }
-        // PIN expiry on the responder side.
+        // Pairing-code expiry on the responder side (code + session burned).
         pairingConn?.let { pc ->
-            if (!pc.isPairRequester && pc.pairPin != null && now - pc.pairPinIssuedAt > SyncProtocol.PIN_VALIDITY_MS) {
+            val pr = pc.pairResponder
+            if (!pc.isPairRequester && pr != null && pr.isExpired(now)) {
                 pc.sendPlain(ErrorMsg(code = ErrorCodes.PAIR_EXPIRED))
-                _pairing.value = PairingUi.Failed("PIN устарел — начните сопряжение заново")
+                _pairing.value = PairingUi.Failed("Код сопряжения устарел — начните заново")
                 pairingConn = null
+                pc.burnPairingState()
                 closeConn(pc)
             }
         }
@@ -851,13 +853,19 @@ class LanSyncManager @Inject constructor(
         c.channel = null
         c.pairRequesterNonce = SyncCrypto.randomHex(16)
         c.sendPlain(PairRequestMsg(nonce = c.pairRequesterNonce!!))
-        _pairing.value = PairingUi.Working("Ожидание PIN от «${c.peerName}»…")
+        _pairing.value = PairingUi.Working("Ожидание кода от «${c.peerName}»…")
     }
 
     private fun onPairRequest(c: PeerConnection, o: JsonObject) {
         val nonce = o.str("nonce")
         if (c.peerId == null || nonce.isNullOrBlank() || c.phase == PeerConnection.Phase.READY) {
             c.sendPlain(ErrorMsg(code = ErrorCodes.BAD_REQUEST)); closeConn(c); return
+        }
+        // Pairing-handshake version gate (docs section 4): an old peer sends no
+        // `pv`, a future one sends a different number — both are refused cleanly
+        // instead of failing proofs against an incompatible code format.
+        if (o.int("pv") != SyncProtocol.PAIRING_VERSION) {
+            c.sendPlain(ErrorMsg(code = ErrorCodes.PAIR_INCOMPATIBLE)); closeConn(c); return
         }
         if (!foreground) {
             c.sendPlain(ErrorMsg(code = ErrorCodes.PAIR_REJECTED)); closeConn(c); return
@@ -873,61 +881,79 @@ class LanSyncManager @Inject constructor(
         c.phase = PeerConnection.Phase.UNAUTH
         c.isPairRequester = false
         c.pairRequesterNonce = nonce
-        c.pairResponderNonce = SyncCrypto.randomHex(16)
-        c.pairPin = SyncCrypto.randomPin()
-        c.pairPinIssuedAt = SyncClock.now()
-        c.pairAttempts = 0
+        val responder = PairingResponder(
+            myId = myId, requesterId = c.peerId!!, requesterNonce = nonce, nowMs = SyncClock.now()
+        )
+        c.pairResponderNonce = responder.responderNonce
+        c.pairResponder = responder
         pairingConn = c
-        _pairing.value = PairingUi.ShowPin(c.peerName ?: "Устройство", c.pairPin!!)
-        c.sendPlain(PairChallengeMsg(nonce = c.pairResponderNonce!!))
+        _pairing.value = PairingUi.ShowPin(c.peerName ?: "Устройство", responder.code!!)
+        c.sendPlain(PairChallengeMsg(nonce = responder.responderNonce))
     }
 
     private fun onPairChallenge(c: PeerConnection, o: JsonObject) {
         if (!c.isPairRequester || pairingConn !== c) return
+        if (o.int("pv") != SyncProtocol.PAIRING_VERSION) {
+            c.sendPlain(ErrorMsg(code = ErrorCodes.PAIR_INCOMPATIBLE))
+            _pairing.value = PairingUi.Failed("На «${c.peerName}» другая версия EMO — обновите приложение")
+            pairingConn = null
+            c.burnPairingState()
+            closeConn(c); return
+        }
         c.pairResponderNonce = o.str("nonce") ?: return
         _pairing.value = PairingUi.EnterPin(c.peerName ?: "устройство")
     }
 
     private suspend fun onPairConfirm(c: PeerConnection, o: JsonObject) {
-        val pin = c.pairPin
-        val nR = c.pairRequesterNonce
-        val nS = c.pairResponderNonce
+        val responder = c.pairResponder
         val pid = c.peerId
         val proof = o.str("proof")
-        if (pairingConn !== c || pin == null || nR == null || nS == null || pid == null || proof == null) {
+        if (pairingConn !== c || responder == null || pid == null || proof == null) {
             c.sendPlain(ErrorMsg(code = ErrorCodes.BAD_REQUEST)); return
         }
-        if (SyncClock.now() - c.pairPinIssuedAt > SyncProtocol.PIN_VALIDITY_MS) {
+        if (responder.isExpired(SyncClock.now())) {
             c.sendPlain(ErrorMsg(code = ErrorCodes.PAIR_EXPIRED))
-            _pairing.value = PairingUi.Failed("PIN устарел — начните сопряжение заново")
+            _pairing.value = PairingUi.Failed("Код сопряжения устарел — начните сопряжение заново")
             pairingConn = null
+            c.burnPairingState()
             closeConn(c); return
         }
-        val key = withContext(Dispatchers.Default) { SyncCrypto.deriveKey(pin, pid, myId, nR, nS) }
+        withContext(Dispatchers.Default) { responder.deriveKey() }
         // PBKDF2 takes ~100 ms+ off [serial]: the user may have cancelled, the
-        // PIN expired or the link dropped meanwhile. Don't store a key (or
+        // code expired or the link dropped meanwhile. Don't store a key (or
         // count an attempt) for a pairing that no longer exists.
         if (pairingConn !== c || c.isClosed) return
-        if (!SyncCrypto.constantTimeEquals(SyncCrypto.confirmProof(key, pid), proof.lowercase())) {
-            c.pairAttempts++
-            if (c.pairAttempts >= SyncProtocol.MAX_PIN_ATTEMPTS) {
+        when (responder.check(proof, SyncClock.now())) {
+            PairCheck.BAD_CODE -> c.sendPlain(ErrorMsg(code = ErrorCodes.PAIR_BAD_PIN))
+            PairCheck.LOCKED -> {
+                // 3rd wrong proof: code AND session burned in memory (PairingResponder).
                 c.sendPlain(ErrorMsg(code = ErrorCodes.PAIR_LOCKED))
-                _pairing.value = PairingUi.Failed("На «${c.peerName}» трижды введён неверный PIN")
+                _pairing.value = PairingUi.Failed("На «${c.peerName}» трижды введён неверный код")
                 pairingConn = null
+                c.burnPairingState()
                 closeConn(c)
-            } else {
-                c.sendPlain(ErrorMsg(code = ErrorCodes.PAIR_BAD_PIN))
             }
-            return
+            PairCheck.EXPIRED -> {
+                c.sendPlain(ErrorMsg(code = ErrorCodes.PAIR_EXPIRED))
+                _pairing.value = PairingUi.Failed("Код сопряжения устарел — начните сопряжение заново")
+                pairingConn = null
+                c.burnPairingState()
+                closeConn(c)
+            }
+            PairCheck.OK -> {
+                // check() already burned the code (1 success = code spent); the key
+                // survives — it becomes the pairing key.
+                val key = responder.key!!
+                store.save(PairedDevice(pid, c.peerName ?: "Устройство", c.peerPlatform, key.toHex()))
+                authBlocked.remove(pid)
+                c.sendPlain(PairOkMsg(proof = responder.okProof()))
+                c.pairResponder = null
+                pairingConn = null
+                _pairing.value = PairingUi.Done(c.peerName ?: "Устройство")
+                startAuth(c, key)
+                publish()
+            }
         }
-        store.save(PairedDevice(pid, c.peerName ?: "Устройство", c.peerPlatform, key.toHex()))
-        authBlocked.remove(pid)
-        c.sendPlain(PairOkMsg(proof = SyncCrypto.okProof(key, myId)))
-        c.pairPin = null
-        pairingConn = null
-        _pairing.value = PairingUi.Done(c.peerName ?: "Устройство")
-        startAuth(c, key)
-        publish()
     }
 
     private fun onPairOk(c: PeerConnection, o: JsonObject) {
@@ -938,6 +964,7 @@ class LanSyncManager @Inject constructor(
         if (!SyncCrypto.constantTimeEquals(SyncCrypto.okProof(key, pid), proof.lowercase())) {
             _pairing.value = PairingUi.Failed("Устройство не подтвердило ключ")
             pairingConn = null
+            c.burnPairingState()
             closeConn(c); return
         }
         store.save(PairedDevice(pid, c.peerName ?: "Устройство", c.peerPlatform, key.toHex()))
@@ -1108,21 +1135,24 @@ class LanSyncManager @Inject constructor(
         }
     }
 
-    fun submitPin(pin: String) {
-        val digits = pin.filter { it.isDigit() }
+    fun submitPin(input: String) {
+        // Normalize BEFORE any KDF: trim, drop '-'/' ', uppercase, validate the
+        // 8-char alphabet (docs section 4). The derived key must be fed this form.
+        val code = SyncCrypto.normalizePairCode(input)
         scope.launch(serial) {
             val c = pairingConn ?: return@launch
             val nR = c.pairRequesterNonce ?: return@launch
             val nS = c.pairResponderNonce ?: return@launch
             val pid = c.peerId ?: return@launch
-            if (digits.length != 6) {
-                _pairing.value = PairingUi.EnterPin(c.peerName ?: "устройство", "PIN — 6 цифр")
+            if (code == null) {
+                _pairing.value = PairingUi.EnterPin(c.peerName ?: "устройство", "Код — 8 символов из алфавита без 0/1/I/O")
                 return@launch
             }
-            _pairing.value = PairingUi.Working("Проверка PIN…")
-            val key = withContext(Dispatchers.Default) { SyncCrypto.deriveKey(digits, myId, pid, nR, nS) }
+            _pairing.value = PairingUi.Working("Проверка кода…")
+            val key = withContext(Dispatchers.Default) { SyncCrypto.deriveKey(code, myId, pid, nR, nS) }
             // Same as onPairConfirm: pairing may have been cancelled during PBKDF2.
             if (pairingConn !== c || c.isClosed) return@launch
+            c.pairPendingKey?.fill(0)
             c.pairPendingKey = key
             c.sendPlain(PairConfirmMsg(proof = SyncCrypto.confirmProof(key, myId)))
         }

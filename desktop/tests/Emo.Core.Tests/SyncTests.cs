@@ -12,7 +12,8 @@ public class SyncCryptoTests
     private const string Responder = "fedcba9876543210fedcba9876543210";
     private const string Nr = "00112233445566778899aabbccddeeff";
     private const string Ns = "ffeeddccbbaa99887766554433221100";
-    private const string KHex = "12fdffe69d1f3019dd55db069923a2e87c055681b98f30dc042b8a38efe61c5b";
+    private const string Code = "ABCDEFGH";
+    private const string KHex = "9e0ce6faaae70587a5bb4333dba4c4e54409bb5545e968eaa210118a5719750b";
     private const string Sid = "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf";
 
     [Fact]
@@ -34,10 +35,37 @@ public class SyncCryptoTests
     [Fact]
     public void Pairing_key_and_proofs_match_vectors()
     {
-        var k = SyncCrypto.DeriveKey("123456", Requester, Responder, Nr, Ns);
+        var k = SyncCrypto.DeriveKey(Code, Requester, Responder, Nr, Ns);
         Assert.Equal(KHex, SyncCrypto.ToHex(k));
-        Assert.Equal("86a67ad0706fd7b7cd33c30202be085d58f60c0bbe7c5d438a17dd3b16290a37", SyncCrypto.ConfirmProof(k, Requester));
-        Assert.Equal("a8af1a9570eee579050046d24898f399a395f736a18921374de5af62c4b647bd", SyncCrypto.OkProof(k, Responder));
+        Assert.Equal("7d56cb81f72785b5282f510940174561d2f8ff89f59e7826dc9e190385f2cd96", SyncCrypto.ConfirmProof(k, Requester));
+        Assert.Equal("41f6a288247f558104f006f2dc3ab0ba856bab4dbfed523d61b53613e9324ab6", SyncCrypto.OkProof(k, Responder));
+    }
+
+    [Fact]
+    public void Pair_code_kdf_vector_code_saltHex_iterations()
+    {
+        // The TZ vector: (code, saltHex, iterations=200_000) -> keyHex, raw PBKDF2.
+        var k = Rfc2898DeriveBytes.Pbkdf2(
+            Encoding.UTF8.GetBytes(Code), SyncCrypto.FromHex("00112233445566778899aabbccddeeff"),
+            200_000, HashAlgorithmName.SHA256, 32);
+        Assert.Equal("207f0c90f1e9e49833a609ae93ba5d41c3d18ca6e625f4bbceb6d32e98fcca9e", SyncCrypto.ToHex(k));
+    }
+
+    [Fact]
+    public void Pair_code_normalization_and_format()
+    {
+        // Accepts any case, dashes and spaces; canonical form feeds the KDF.
+        Assert.Equal(Code, SyncCrypto.NormalizePairCode("abcd-efgh"));
+        Assert.Equal(Code, SyncCrypto.NormalizePairCode("  abcd efgh "));
+        Assert.Equal(Code, SyncCrypto.NormalizePairCode("ABCDEFGH"));
+        // Rejects 0/1/I/O and wrong lengths — before any KDF work.
+        Assert.Null(SyncCrypto.NormalizePairCode("ABCD1FGH"));
+        Assert.Null(SyncCrypto.NormalizePairCode("ABCDIFGH"));
+        Assert.Null(SyncCrypto.NormalizePairCode("ABCDEFG"));
+        Assert.Null(SyncCrypto.NormalizePairCode("ABCDEFGHI"));
+        Assert.Null(SyncCrypto.NormalizePairCode("123456"));
+        Assert.Equal("ABCD-EFGH", SyncCrypto.FormatPairCode(Code));
+        Assert.Equal("ABCD-EFGH", SyncCrypto.FormatPairCode(SyncCrypto.NormalizePairCode("abcd efgh")!));
     }
 
     [Fact]
@@ -46,7 +74,7 @@ public class SyncCryptoTests
         var k = SyncCrypto.FromHex(KHex);
         const string p = "{\"t\":\"auth\"}";
         Assert.Equal("EMO1|" + Sid + "|" + Requester + "|1|1727270000000|{\"t\":\"auth\"}", SyncCrypto.Canonical(Sid, Requester, 1, 1727270000000, p));
-        Assert.Equal("5ae836578a7a993a9d6bf41aa40ae27f3b2d47757c50dc382146a5b0522db246", SyncCrypto.FrameMac(k, Sid, Requester, 1, 1727270000000, p));
+        Assert.Equal("92b8ada7958293dc562f9be13d3150cd9fa4915a98096524251fb4b8dcd5f56a", SyncCrypto.FrameMac(k, Sid, Requester, 1, 1727270000000, p));
     }
 
     [Fact]
@@ -54,7 +82,7 @@ public class SyncCryptoTests
     {
         var k = SyncCrypto.FromHex(KHex);
         const string p = "{\"t\":\"cmd\",\"id\":\"c1\",\"action\":\"seek\",\"positionMs\":90000}";
-        Assert.Equal("c3d066a6116065321b571fb59ee109620031152983409f9788200a28abee6aa5", SyncCrypto.FrameMac(k, Sid, Responder, 7, 1727270001000, p));
+        Assert.Equal("0f190191be529f9664fe28127e9c044a76e0c243d08111d5e6799c078cbfa746", SyncCrypto.FrameMac(k, Sid, Responder, 7, 1727270001000, p));
     }
 
     [Fact]
@@ -70,7 +98,7 @@ public class SyncCryptoTests
     {
         var ch = new SecureChannel(SyncCrypto.FromHex(KHex), Sid, Requester, Responder);
         var frame = ch.Sign(SyncCodec.Serialize(new AuthMsg()), 1727270000000);
-        Assert.Equal("{\"seq\":1,\"ts\":1727270000000,\"p\":\"{\\\"t\\\":\\\"auth\\\"}\",\"mac\":\"5ae836578a7a993a9d6bf41aa40ae27f3b2d47757c50dc382146a5b0522db246\"}",
+        Assert.Equal("{\"seq\":1,\"ts\":1727270000000,\"p\":\"{\\\"t\\\":\\\"auth\\\"}\",\"mac\":\"92b8ada7958293dc562f9be13d3150cd9fa4915a98096524251fb4b8dcd5f56a\"}",
             SyncCodec.Serialize(frame));
     }
 
@@ -116,40 +144,57 @@ public class SyncCryptoTests
     }
 
     [Fact]
-    public void Pairing_responder_accepts_right_pin_and_locks_after_three_wrong()
+    public void Pairing_responder_accepts_right_code_and_locks_after_three_wrong()
     {
-        var r = new PairingResponder(Responder, Requester, Nr, nowMs: 0, pin: "123456", responderNonce: Ns);
-        var goodKey = SyncCrypto.DeriveKey("123456", Requester, Responder, Nr, Ns);
-        var badKey = SyncCrypto.DeriveKey("654321", Requester, Responder, Nr, Ns);
+        var r = new PairingResponder(Responder, Requester, Nr, nowMs: 0, code: Code, responderNonce: Ns);
+        var goodKey = SyncCrypto.DeriveKey(Code, Requester, Responder, Nr, Ns);
+        var badKey = SyncCrypto.DeriveKey("ZZZZZZZZ", Requester, Responder, Nr, Ns);
         var bad = SyncCrypto.ConfirmProof(badKey, Requester);
 
-        Assert.Equal(PinCheck.BadPin, r.Check(bad, 1000));
-        Assert.Equal(PinCheck.BadPin, r.Check(bad, 2000));
+        Assert.Equal(PinCheck.BadCode, r.Check(bad, 1000));
+        Assert.Equal(PinCheck.BadCode, r.Check(bad, 2000));
         Assert.Equal(PinCheck.Ok, r.Check(SyncCrypto.ConfirmProof(goodKey, Requester), 3000));
-        Assert.Equal("a8af1a9570eee579050046d24898f399a395f736a18921374de5af62c4b647bd", r.OkProof());
+        Assert.Equal("41f6a288247f558104f006f2dc3ab0ba856bab4dbfed523d61b53613e9324ab6", r.OkProof());
+        // K-26: one success burns the code in memory; the key survives.
+        Assert.Equal("", r.Code);
+        Assert.NotNull(r.Key);
 
-        var locked = new PairingResponder(Responder, Requester, Nr, 0, "123456", Ns);
-        Assert.Equal(PinCheck.BadPin, locked.Check(bad, 1));
-        Assert.Equal(PinCheck.BadPin, locked.Check(bad, 2));
+        // K-26: the 3rd wrong proof burns code AND key — the next attempt needs
+        // a fresh code with fresh nonces.
+        var locked = new PairingResponder(Responder, Requester, Nr, 0, Code, Ns);
+        Assert.Equal(PinCheck.BadCode, locked.Check(bad, 1));
+        Assert.Equal(PinCheck.BadCode, locked.Check(bad, 2));
         Assert.Equal(PinCheck.Locked, locked.Check(bad, 3));
+        Assert.Equal("", locked.Code);
+        Assert.Null(locked.Key);
     }
 
     [Fact]
-    public void Pairing_pin_expires_after_120_seconds()
+    public void Pairing_code_expires_after_5_minutes()
     {
-        var r = new PairingResponder(Responder, Requester, Nr, nowMs: 10_000, pin: "123456", responderNonce: Ns);
-        var proof = SyncCrypto.ConfirmProof(SyncCrypto.FromHex(KHex), Requester);
-        Assert.Equal(PinCheck.Expired, r.Check(proof, 10_000 + 120_001));
+        var r = new PairingResponder(Responder, Requester, Nr, nowMs: 10_000, code: Code, responderNonce: Ns);
+        // TTL = 300_000 ms from generation; a check exactly at the edge is
+        // still inside the window (wrong proof just counts as an attempt)...
+        Assert.Equal(PinCheck.BadCode, r.Check("deadbeef", 10_000 + 300_000));
+        // ...one millisecond past it is expired — and burned.
+        var r2 = new PairingResponder(Responder, Requester, Nr, nowMs: 10_000, code: Code, responderNonce: Ns);
+        Assert.Equal(PinCheck.Expired, r2.Check("deadbeef", 10_000 + 300_001));
+        Assert.Equal("", r2.Code);
+        Assert.Null(r2.Key);
     }
 
     [Fact]
-    public void Random_pin_is_six_digits_and_nonce_is_32_lowercase_hex()
+    public void Random_code_is_eight_alphabet_chars_and_nonce_is_32_lowercase_hex()
     {
         for (var i = 0; i < 50; i++)
         {
-            var pin = SyncCrypto.RandomPin();
-            Assert.Equal(6, pin.Length);
-            Assert.True(pin.All(char.IsAsciiDigit));
+            var code = SyncCrypto.RandomPairCode();
+            Assert.Equal(8, code.Length);
+            Assert.True(code.All(SyncCrypto.PairCodeAlphabet.Contains));
+            Assert.DoesNotContain('0', code);
+            Assert.DoesNotContain('1', code);
+            Assert.DoesNotContain('I', code);
+            Assert.DoesNotContain('O', code);
             Assert.True(SyncCrypto.IsHex(SyncCrypto.RandomHex(), 32));
         }
     }

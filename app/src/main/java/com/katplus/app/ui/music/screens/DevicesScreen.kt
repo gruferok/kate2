@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,6 +35,7 @@ import com.katplus.app.sync.LinkState
 import com.katplus.app.sync.PairedDeviceStore
 import com.katplus.app.sync.PairingUi
 import com.katplus.app.sync.SyncClock
+import com.katplus.app.sync.SyncCrypto
 import com.katplus.app.sync.SyncPeer
 import com.katplus.app.ui.music.MusicViewModel
 import com.katplus.app.ui.music.components.TrackCover
@@ -483,38 +485,47 @@ fun PairingDialogs(
             title = { Text("Сопряжение", color = White, fontWeight = FontWeight.Bold) },
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    Text("Введите этот PIN на устройстве «${state.peerName}»", color = Gray, textAlign = TextAlign.Center)
+                    Text("Введите этот код на устройстве «${state.peerName}»", color = Gray, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        state.pin.chunked(3).joinToString(" "),
+                        SyncCrypto.formatPairCode(state.code),
                         color = Blush,
                         fontSize = 40.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 4.sp
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text("PIN действует 2 минуты", color = Gray, style = MaterialTheme.typography.bodySmall)
+                    Text("Код действует 5 минут", color = Gray, style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = { TextButton(onClick = onCancel) { Text("Отмена", color = Gray) } }
         )
         is PairingUi.EnterPin -> {
             var pin by remember(state) { mutableStateOf("") }
+            // 8-char code, typed as XXXX-XXXX (dash/space optional, any case):
+            // letters of the alphabet + '-' + ' ', auto-uppercased, max 9 chars.
+            val codeValid = SyncCrypto.normalizePairCode(pin) != null
             AlertDialog(
                 onDismissRequest = {},
                 containerColor = Layer,
                 title = { Text("Сопряжение", color = White, fontWeight = FontWeight.Bold) },
                 text = {
                     Column {
-                        Text("Введите PIN, показанный на «${state.peerName}»", color = Gray)
+                        Text("Введите 8-значный код (XXXX-XXXX), показанный на «${state.peerName}»", color = Gray)
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             value = pin,
-                            onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6) },
+                            onValueChange = { v ->
+                                pin = v.filter { it.isLetterOrDigit() || it == '-' || it == ' ' }
+                                    .take(9).uppercase(java.util.Locale.ROOT)
+                            },
                             singleLine = true,
-                            placeholder = { Text("000000", color = Gray) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            textStyle = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 6.sp),
+                            placeholder = { Text("XXXX-XXXX", color = Gray) },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                capitalization = KeyboardCapitalization.Characters
+                            ),
+                            textStyle = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 4.sp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = White, unfocusedTextColor = White,
                                 focusedBorderColor = Blush, unfocusedBorderColor = Border, cursorColor = Blush
@@ -527,7 +538,7 @@ fun PairingDialogs(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { onSubmitPin(pin) }, enabled = pin.length == 6) { Text("Сопрячь", color = Blush) }
+                    TextButton(onClick = { onSubmitPin(pin) }, enabled = codeValid) { Text("Сопрячь", color = Blush) }
                 },
                 dismissButton = { TextButton(onClick = onCancel) { Text("Отмена", color = Gray) } }
             )

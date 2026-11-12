@@ -63,6 +63,19 @@ class HeadlessQueueLogicTest {
         assertEquals(2, calls)
     }
 
+    @Test fun shuffle_allPicksSkippable_boundedToQueueSize() {
+        // K-38: every draw yields the excluded current slot (the "queue of all
+        // unavailable tracks"). The loop must stop after exactly `size` attempts
+        // and fall back to the deterministic next slot — never spin forever.
+        var calls = 0
+        val idx = HeadlessQueueLogic.nextIndex(
+            size = 4, current = 1, repeatMode = Player.REPEAT_MODE_OFF,
+            shuffle = true, manual = true,
+            randomIndex = { calls++; 1 })
+        assertEquals(2, idx) // (1 + 1) % 4
+        assertEquals(4, calls)
+    }
+
     @Test fun emptyQueue_parks() {
         assertEquals(-1, HeadlessQueueLogic.nextIndex(
             size = 0, current = 0, repeatMode = Player.REPEAT_MODE_ALL,

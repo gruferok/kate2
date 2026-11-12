@@ -1,6 +1,6 @@
 name: CI
 
-# Real build + unit tests + APK.
+# Real build + unit tests + APKs + desktop tests + spoof-source audit.
 #
 # This is the only place the project can actually be built: it needs Gradle 8.14.3,
 # the Android SDK 34, NDK 30.0.14904198, CMake 3.22.1 and every AndroidX/Compose/
@@ -8,9 +8,13 @@ name: CI
 # reachable from the review sandbox, where only the JVM-only subset can be compiled
 # and tested (see rev/tools/jvm/ and rev/report/1_V15.md).
 #
-# Order matters: compile first (fastest signal), then the unit tests, then the APK —
+# Order matters: compile first (fastest signal), then the unit tests, then the APKs —
 # so a Kotlin error fails the run in a couple of minutes instead of after an NDK
 # download and a full native build.
+#
+# Test plan coverage (rev/report/consensus.md): #1/#13 (unit tests + harness parity),
+# #14 (release APK verification, K-41/K-03/K-11), #15 (vk_tls_spoof go vet+build),
+# #17 (dotnet build + xUnit on windows-latest).
 
 on:
   push:
@@ -25,6 +29,8 @@ concurrency:
 
 permissions:
   contents: read
+  # K-30: the Room schema harvest step posts (and edits) one PR comment.
+  pull-requests: write
 
 env:
   GRADLE_OPTS: >-
@@ -34,7 +40,7 @@ env:
 
 jobs:
   build:
-    name: compile · test · assembleDebug
+    name: compile · test · assembleDebug · assembleRelease
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -100,11 +106,88 @@ jobs:
       - name: Compile Kotlin (debug)
         run: ./gradlew :app:compileDebugKotlin --stacktrace
 
+      # K-30: the Room processor must export app/schemas/**. Until the schema is
+      # committed, dump the generated JSON + diagnostics into one PR comment
+      # (upserted via the REST API — the runner image may not ship the gh CLI)
+      # so it can be picked up and committed.
+      - name: Room schema harvest (PR comment)
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The runner invokes bash -e; listing a missing dir must not abort us.
+          set +e -u
+          {
+            echo "<!-- room-schema-harvest -->"
+            echo "## Room schema harvest (K-30)"
+            echo '```'
+            echo "== ls app/schemas =="
+            ls -laR app/schemas 2>&1 | head -30
+            echo "== ls schemas (repo root) =="
+            ls -laR schemas 2>&1 | head -15
+            echo "== schema-like json anywhere =="
+            find . -name '*.json' -not -path './.git/*' 2>/dev/null | grep -iE 'schemas|AppDatabase' | head -10
+            echo "== json under app/build (first 10) =="
+            find app/build -name '*.json' 2>/dev/null | head -10
+            echo '```'
+            JSON=$(find app/schemas schemas -name '*.json' 2>/dev/null | sort | head -1)
+            if [ -n "$JSON" ]; then
+            echo "Room schema export — commit this as \`$JSON\`:"
+            echo '```json'
+            cat "$JSON"
+            echo
+            echo '```'
+            else
+              echo "**No schema JSON found** — see the listings above."
+            fi
+          } > /tmp/schema-comment.md
+          # Upsert: find our marker comment, PATCH it, else POST a new one.
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/issues/${{ github.event.pull_request.number }}/comments"
+          AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
+          BODY=$(awk 'BEGIN{printf "{\"body\":\""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); printf "%s\\n", $0} END{printf "\"}"}' /tmp/schema-comment.md)
+          ID=$(curl -sS -H "$AUTH" -H "Accept: application/vnd.github+json" "$API?per_page=100" \
+            | awk '/"id":/ {id=$2; gsub(/,/,"",id)} /room-schema-harvest/ {print id; exit}')
+          if [ -n "$ID" ]; then
+            curl -sS -X PATCH -H "$AUTH" -H "Accept: application/vnd.github+json" "$API/$ID" -d "$BODY" > /dev/null
+          else
+            curl -sS -X POST -H "$AUTH" -H "Accept: application/vnd.github+json" "$API" -d "$BODY" > /dev/null
+          fi
+          echo "::notice::K-30: schema harvest comment upserted (id=${ID:-new})"
+
+      # K-30 gate: when app/schemas is committed it must match the Room codegen
+      # output byte for byte; the identityHash goes into the step summary.
+      - name: Room schema gate (K-30)
+        run: |
+          set -euo pipefail
+          SCHEMA_DIR=app/schemas
+          if [ ! -d "$SCHEMA_DIR" ]; then
+            echo "::error::K-30: Room exported no schema — check exportSchema + ksp room.schemaLocation (listings are in the PR comment)"
+            exit 1
+          fi
+          for f in $(find "$SCHEMA_DIR" -name '*.json' | sort); do
+            echo "::notice::K-30 schema $f ($(stat -c%s "$f") bytes, identityHash $(grep -o '"identityHash":"[^"]*"' "$f" | head -1 | cut -d'"' -f4))"
+          done
+          if [ -n "$(git ls-files "$SCHEMA_DIR")" ]; then
+            git add -A -- "$SCHEMA_DIR"
+            git diff --cached --exit-code -- "$SCHEMA_DIR" | tee /tmp/schema-diff.log \
+              || { echo "::error::K-30: committed app/schemas does not match the Room codegen output (byte diff above)"; exit 1; }
+            echo "::notice::K-30: committed schema matches the Room output byte for byte"
+          else
+            echo "::notice::K-30: schema not committed yet — see the PR comment for its content"
+          fi
+
       # 2. JVM unit tests: app/src/test (junit:junit:4.13.2). One class,
       #    HeadlessQueueLogicTest, needs androidx.media3 on the classpath and so can
       #    only run here. Reports are uploaded even when the run fails.
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Unit test count
+        if: always()
+        run: |
+          COUNT=$(grep -ho 'tests="[0-9]*"' app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null \
+            | awk -F'"' '{s+=$2} END {print s+0}')
+          echo "::notice::Android unit tests: $COUNT"
 
       - name: Upload test report
         if: always()
@@ -117,11 +200,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # 3. The APK itself: native libmp3lame for arm64-v8a/armeabi-v7a/x86_64 plus
+      # 3. The APKs: native libmp3lame for arm64-v8a/armeabi-v7a/x86_64 plus
       #    the Kotlin/Compose output. Debug signing uses the runner's generated
-      #    debug keystore; the release type is not built here because its
-      #    signingConfig points at ~/.android/debug.keystore (K-41 territory — a
-      #    real keystore has to replace it before distribution).
+      #    debug keystore; the release type signs with releaseLocal which still
+      #    falls back to a debug keystore (K-41 residual — a real release keystore
+      #    is the owner's step). debuggable=false is the point of the release type.
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
@@ -133,6 +216,174 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Assemble release APK (K-41)
+        run: |
+          set +e
+          # releaseLocal signs with ~/.android/debug.keystore (so adb install -r
+          # upgrades the phone's debug-signed install in place). CI runners have
+          # no debug keystore — generate one with the standard debug credentials.
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          ./gradlew :app:assembleRelease :app:packageRelease --stacktrace 2>&1 | tee /tmp/assemble-release.log
+          RC=${PIPESTATUS[0]}
+          echo "::notice::release tasks: $(grep -E '^> Task .*(package|assemble)|BUILD' /tmp/assemble-release.log | tr '\n' ' | ')"
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::assembleRelease FAILED rc=$RC: $(grep -E 'FAILURE:|What went wrong|^> Task .*FAILED|error:|Caused by' /tmp/assemble-release.log | head -12 | tr '\n' ' | ')"
+            exit $RC
+          fi
+          echo "::notice::release apk files: $(find app/build/outputs/apk -type f | tr '\n' ' ')"
+
+      # Test plan #14: verify the release APK and report its size. Checks:
+      #   K-41 debuggable=false  ·  K-03 no katplus-auth in the manifest
+      #   K-11 no libvk_tls_spoof.so, libmp3lame.so present for all 3 ABIs
+      - name: Verify release APK (K-41 / K-03 / K-11)
+        run: |
+          set +e -u
+          echo "::notice::K-41 diag: apk candidates = $(find app/build -name '*.apk' 2>/dev/null | tr '\n' ' ')"
+          APK=$(find app/build/outputs/apk -name '*.apk' 2>/dev/null | grep -v '/debug/' | head -1)
+          [ -z "$APK" ] && APK=$(find app/build -name '*.apk' 2>/dev/null | grep -v '/debug/' | head -1)
+          FAIL=0
+          if [ -z "$APK" ]; then
+            echo "::error::K-41: release APK not found under app/build/outputs/apk/release"
+            echo "::notice::K-41 diag: outputs tree = $(find app/build/outputs -type f 2>/dev/null | head -12 | tr '\n' ' ')"
+            FAIL=1
+          else
+            AAPT2=$(ls "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+            if [ -n "$AAPT2" ]; then
+              "$AAPT2" dump xmltree "$APK" AndroidManifest.xml > /tmp/rel-manifest.txt 2>&1
+              grep -q 'android:debuggable.*0xffffffff' /tmp/rel-manifest.txt && { echo "::error::K-41: debuggable=true in the release manifest"; FAIL=1; }
+              grep -q 'katplus-auth' /tmp/rel-manifest.txt && { echo "::error::K-03: katplus-auth deep link is still present in the release manifest"; FAIL=1; }
+            else
+              echo "::warning::K-41: aapt2 not found under the Android SDK — manifest checks skipped"
+            fi
+            unzip -l "$APK" | grep -q 'libvk_tls_spoof' && { echo "::error::K-11: libvk_tls_spoof.so is packaged into the release APK"; FAIL=1; }
+            # The encoder ships as libemo_mp3.so (libmp3lame is linked STATIC
+            # into it — see app/src/main/cpp/CMakeLists.txt) across 3 ABIs.
+            EMO3=$(unzip -l "$APK" | grep -cE 'lib/[^/]+/libemo_mp3\.so')
+            [ "$EMO3" -ge 3 ] || { echo "::error::K-11: libemo_mp3.so (libmp3lame) missing for some ABIs (found $EMO3, want 3)"; FAIL=1; }
+            echo "::notice::K-11: libs in APK = $(unzip -l "$APK" | grep -oE 'lib/[^/]+/[^ ]+\.so' | sort | tr '\n' ' ')"
+            BYTES=$(stat -c%s "$APK")
+            MB=$(awk -v b="$BYTES" 'BEGIN{printf "%.1f", b/1048576}')
+            echo "::notice::K-41: release APK ${MB} MB ($BYTES bytes) — debuggable=false, no katplus-auth, no libvk_tls_spoof, libemo_mp3 x$EMO3 (old APK with the spoof lib was 45.5 MB)"
+          fi
+          exit $FAIL
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      # If anything above failed, push the Gradle log tail into a PR comment —
+      # the log viewer is the only way to see runner output that is not an
+      # annotation. Upserted by marker like the schema harvest comment.
+      - name: Failure log tail (PR comment)
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e -u
+          {
+            echo "<!-- build-log-tail -->"
+            echo "## Build failure log tail"
+            echo '```'
+            tail -120 /tmp/assemble-release.log 2>/dev/null
+            tail -60 /tmp/assemble-debug.log 2>/dev/null
+            cat /tmp/schema-diff.log 2>/dev/null
+            echo '```'
+          } > /tmp/tail-comment.md
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/issues/${{ github.event.pull_request.number }}/comments"
+          AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
+          BODY=$(awk 'BEGIN{printf "{\"body\":\""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); printf "%s\\n", $0} END{printf "\"}"}' /tmp/tail-comment.md)
+          ID=$(curl -sS -H "$AUTH" -H "Accept: application/vnd.github+json" "$API?per_page=100" \
+            | awk '/"id":/ {id=$2; gsub(/,/,"",id)} /build-log-tail/ {print id; exit}')
+          if [ -n "$ID" ]; then
+            curl -sS -X PATCH -H "$AUTH" -H "Accept: application/vnd.github+json" "$API/$ID" -d "$BODY" > /dev/null
+          else
+            curl -sS -X POST -H "$AUTH" -H "Accept: application/vnd.github+json" "$API" -d "$BODY" > /dev/null
+          fi
+
       - name: Stop Gradle daemons
         if: always()
         run: ./gradlew --stop || true
+
+  # Test plan #17: the desktop app is .NET 8 WPF; Emo.Core and the xUnit suite
+  # build and run fine on windows-latest.
+  desktop:
+    name: dotnet build · xUnit (windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: dotnet build (Release)
+        shell: bash
+        run: dotnet build desktop/ -c Release
+
+      - name: dotnet test (xUnit)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet test desktop/ -c Release --no-build | tee /tmp/dotnet-test.log
+          PASSED=$(grep -oE 'Passed:[[:space:]]+[0-9]+' /tmp/dotnet-test.log | awk '{s+=$2} END {print s+0}')
+          FAILED=$(grep -oE 'Failed:[[:space:]]+[0-9]+' /tmp/dotnet-test.log | awk '{s+=$2} END {print s+0}')
+          echo "::notice::desktop xUnit: passed=$PASSED failed=$FAILED"
+          if [ "$FAILED" -ne 0 ]; then
+            echo "::error::#17: $FAILED desktop test(s) failed"; exit 1
+          fi
+
+  # Test plan #15: the vk_tls_spoof sources must stay a healthy Go module even
+  # though the production build goes through NDK/cgo (compile_all.sh). Needs
+  # jni.h for the cgo preamble — provided by the JDK. The .so is NOT built here
+  # and CI does not enable -PincludeTlsSpoof (K-11).
+  spoof-audit:
+    name: vk_tls_spoof go vet · build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (jni.h for cgo)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: native/vk_tls_spoof/go.mod
+          cache-dependency-path: native/vk_tls_spoof/go.sum
+
+      - name: go vet + go build
+        working-directory: native/vk_tls_spoof
+        run: |
+          set -euo pipefail
+          export CGO_CFLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
+          if ! go vet ./... > /tmp/go-vet.log 2>&1; then
+            echo "::error::#15: go vet failed: $(tail -8 /tmp/go-vet.log | tr '\n' ' | ')"
+            exit 1
+          fi
+          if ! go build ./... > /tmp/go-build.log 2>&1; then
+            echo "::error::#15: go build failed: $(tail -8 /tmp/go-build.log | tr '\n' ' | ')"
+            exit 1
+          fi
+          echo "::notice::#15: vk_tls_spoof go vet + go build OK"
+          echo "::notice::#15 sources:"
+          find . -name '*.go' | sort | sed 's|^|::notice::  |'

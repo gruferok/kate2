@@ -45,12 +45,18 @@ object HeadlessQueueLogic {
         // Auto-end with repeat=ONE replays the same slot; a manual Next
         // deliberately breaks out of the loop (same rule as the VM).
         if (!manual && repeatMode == Player.REPEAT_MODE_ONE) return current
-        return when {
-            shuffle && size > 1 -> {
-                var n: Int
-                do { n = randomIndex(0 until size) } while (n == current)
-                n
+        if (shuffle && size > 1) {
+            // K-38: bounded rejection sampling — at most `size` attempts, then a
+            // deterministic non-current slot. A source that keeps yielding the
+            // current (all other slots unavailable) can no longer spin forever.
+            var n = current
+            repeat(size) {
+                n = randomIndex(0 until size)
+                if (n != current) return n
             }
+            return (current + 1) % size
+        }
+        return when {
             current + 1 < size -> current + 1
             repeatMode == Player.REPEAT_MODE_ALL -> 0
             repeatMode == Player.REPEAT_MODE_ONE && size == 1 -> 0

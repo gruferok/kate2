@@ -327,6 +327,12 @@ class MusicViewModel @Inject constructor(
 
     fun requestExternalStoragePermissionIntent() = externalStorage.requestPermissionIntent()
 
+    /** K-12: API 24–29 must take the runtime-permission path, not the All-files settings screen. */
+    val needsRuntimeStoragePermission: Boolean get() = externalStorage.needsRuntimePermissionRequest
+
+    /** Legacy READ/WRITE pair to request at runtime on API 24–29. */
+    val legacyStoragePermissions: Array<String> get() = externalStorage.legacyPermissions
+
     // ── Local audio import ───────────────────────────────────────────────────
 
     private val _localImportStatus = MutableStateFlow<String?>(null)
@@ -1254,9 +1260,15 @@ class MusicViewModel @Inject constructor(
 
             val nextIndex = when {
                 mc.shuffleModeEnabled && playQueueList.size > 1 -> {
-                    var n: Int
-                    do { n = playQueueList.indices.random() } while (n == queueIndex)
-                    n
+                    // K-38 / HeadlessQueueLogic.nextIndex parity: bounded
+                    // rejection sampling — at most `size` attempts, then a
+                    // deterministic non-current slot.
+                    var n = queueIndex
+                    for (i in 0 until playQueueList.size) {
+                        n = playQueueList.indices.random()
+                        if (n != queueIndex) break
+                    }
+                    if (n == queueIndex) (queueIndex + 1) % playQueueList.size else n
                 }
                 queueIndex + 1 < playQueueList.size -> queueIndex + 1
                 rm == Player.REPEAT_MODE_ALL -> 0
@@ -2926,11 +2938,12 @@ class MusicViewModel @Inject constructor(
      */
     fun setCustomCover(track: TrackObject, source: android.net.Uri) {
         val trackId = track.id ?: return
-        // Custom covers live under /sdcard/EMO/_covers — without
-        // MANAGE_EXTERNAL_STORAGE saveCustomCover would silently no-op. Give a
-        // clear, actionable message instead of a generic failure.
+        // Custom covers live under /sdcard/EMO/_covers — without storage access
+        // saveCustomCover would silently no-op. Give a clear, actionable
+        // message instead of a generic failure (K-12: the grant path differs
+        // by API level — runtime dialog on 24–29, All-files on 30+).
         if (!externalStorage.hasPermission()) {
-            _infoMessage.value = "Нужен доступ к хранилищу — включите его в настройках приложения"
+            _infoMessage.value = "Нужен доступ к хранилищу — разрешите доступ, чтобы сохранить обложку"
             return
         }
         viewModelScope.launch {

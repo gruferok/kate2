@@ -19,10 +19,16 @@ public static class QueueLogic
         if (!manual && repeat == RepeatMode.One) return current;
         if (shuffle && size > 1)
         {
-            randomBelow ??= Random.Shared.Next;
-            int n;
-            do { n = randomBelow(size); } while (n == current);
-            return n;
+            // K-38: bounded rejection sampling — at most `size` attempts, then a
+            // deterministic non-current slot (a source that keeps yielding the
+            // current "unavailable" slot can no longer spin forever).
+            int n = current;
+            for (int i = 0; i < size; i++)
+            {
+                n = (randomBelow ??= Random.Shared.Next)(size);
+                if (n != current) return n;
+            }
+            return (current + 1) % size;
         }
         if (current + 1 < size) return current + 1;
         if (repeat == RepeatMode.All) return 0;
