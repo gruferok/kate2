@@ -218,8 +218,14 @@ jobs:
 
       - name: Assemble release APK (K-41)
         run: |
+          set +e
           ./gradlew :app:assembleRelease :app:packageRelease --stacktrace 2>&1 | tee /tmp/assemble-release.log
+          RC=${PIPESTATUS[0]}
           echo "::notice::release tasks: $(grep -E '^> Task .*(package|assemble)|BUILD' /tmp/assemble-release.log | tr '\n' ' | ')"
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::assembleRelease FAILED rc=$RC: $(grep -E 'FAILURE:|What went wrong|^> Task .*FAILED|error:|Caused by' /tmp/assemble-release.log | head -12 | tr '\n' ' | ')"
+            exit $RC
+          fi
           echo "::notice::release apk files: $(find app/build/outputs/apk -type f | tr '\n' ' ')"
 
       # Test plan #14: verify the release APK and report its size. Checks:
