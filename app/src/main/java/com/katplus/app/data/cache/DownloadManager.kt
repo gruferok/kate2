@@ -107,8 +107,6 @@ class DownloadManager @Inject constructor(
         /** Minimum accepted file size (bytes) to consider a download valid. */
         const val MIN_FILE_SIZE_BYTES = 10 * 1024L  // 10 KB
 
-        private const val AUDIO_CACHE_DIR = "audio_cache"
-
         /** Cap on an embedded ID3 cover. Bigger than this is a decode artefact, not artwork. */
         private const val MAX_EMBEDDED_COVER_BYTES = 4L * 1024 * 1024
     }
@@ -684,11 +682,15 @@ class DownloadManager @Inject constructor(
                 // No storage permission: keep the legacy SimpleCache path so
                 // playback still works; honesty validation happens at play time.
                 if (isHls) downloadHls(trackId, freshUrl) else downloadProgressive(trackId, freshUrl)
-                val n = if (isHls) -1L else withContext(Dispatchers.IO) {
-                    MusicCacheManager.getCache(context).getCachedSpans(trackId).sumOf { it.length }
+                val complete = if (isHls) true else withContext(Dispatchers.IO) {
+                    // K-09c: a byte count alone accepted a mid-file island as a
+                    // finished download — require complete spans from offset 0.
+                    val (spans, known) = MusicCacheManager.getCache(context).spanSnapshot(trackId)
+                    SpanValidator.totalBytes(spans) >= MIN_FILE_SIZE_BYTES &&
+                        SpanValidator.isComplete(spans, known)
                 }
-                if (!isHls && n < MIN_FILE_SIZE_BYTES) {
-                    throw IOException("Download incomplete for $trackId: only ${n}B in SimpleCache. Will retry.")
+                if (!isHls && !complete) {
+                    throw IOException("Download incomplete for $trackId (missing spans in SimpleCache). Will retry.")
                 }
                 markTrackCached(trackId, localPath = freshUrl)
             } else {
@@ -697,7 +699,7 @@ class DownloadManager @Inject constructor(
                 val ext = if (isHls) "m4a" else if (freshUrl.contains(".m4a", ignoreCase = true)) "m4a" else "mp3"
                 val staged = File(
                     externalStorage.stagingDir,
-                    "${trackId.replace('/', '_').replace(':', '_')}.$ext"
+                    "${com.katplus.app.data.storage.LibraryLayout.safeSegment(trackId)}.$ext"
                 )
                 runCatching { staged.parentFile?.mkdirs() }
                 runCatching { if (staged.exists()) staged.delete() }

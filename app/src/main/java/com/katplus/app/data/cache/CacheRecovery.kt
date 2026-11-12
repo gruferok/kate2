@@ -39,8 +39,8 @@ class CacheRecovery @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun runOnce() {
-        scope.launch {
+    /** K-28: returns the Job so App.kt can serialize recovery before the janitor. */
+    fun runOnce(): kotlinx.coroutines.Job = scope.launch {
             try {
                 // Skip the scan entirely once Room has been populated successfully.
                 // The flag survives across cold starts, so subsequent launches
@@ -81,13 +81,18 @@ class CacheRecovery @Inject constructor(
                     // cleanup. Only honor keys that LOOK like a VK track id:
                     // `<digits-or-minus><digits>_<digits>` (owner_id_audio_id).
                     if (!VK_TRACK_ID_PATTERN.matches(key)) continue
-                    val cachedSpans = cache.getCachedSpans(key)
-                    val totalBytes = cachedSpans.sumOf { it.length }
-                    if (totalBytes < MIN_RECOVERY_BYTES) {
-                        // Incomplete download (< MIN_RECOVERY_BYTES). Setting isCached=true
-                        // on a partial download would show a "cached" indicator that fails
-                        // on offline playback. Skip and let the user re-queue.
-                        appLogger.w(TAG, "skipping key=$key: only ${totalBytes}B in cache (need >=${MIN_RECOVERY_BYTES}B)")
+                    val (spans, knownLength) = cache.spanSnapshot(key)
+                    val totalBytes = SpanValidator.totalBytes(spans)
+                    // K-09c: a byte threshold alone promoted a mid-file "island"
+                    // (e.g. 300 KiB inside a 5 MiB resource) to isCached=true.
+                    // Require a COMPLETE resource: contiguous spans from offset
+                    // 0 whose files really hold the bytes (and exactly the
+                    // known content length when the cache metadata has it).
+                    if (totalBytes < MIN_RECOVERY_BYTES || !SpanValidator.isComplete(spans, knownLength)) {
+                        // Incomplete download. Setting isCached=true on a
+                        // partial download would show a "cached" indicator that
+                        // fails on offline playback. Skip and let the user re-queue.
+                        appLogger.w(TAG, "skipping key=$key: only ${totalBytes}B in cache (need >=${MIN_RECOVERY_BYTES}B complete)")
                         continue
                     }
                     val existing = trackDao.getTrackById(key)
@@ -138,7 +143,6 @@ class CacheRecovery @Inject constructor(
             } catch (e: Exception) {
                 appLogger.e(TAG, "recovery failed", e)
             }
-        }
     }
 
     private companion object {

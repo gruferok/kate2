@@ -83,7 +83,12 @@ sealed class PairingUi {
     data class ShowPin(val peerName: String, val code: String) : PairingUi()
     /** Requester: ask the user for the code shown on [peerName]. */
     data class EnterPin(val peerName: String, val error: String? = null) : PairingUi()
-    data class Done(val peerName: String) : PairingUi()
+    /**
+     * K-27: [fingerprint] is the short-auth-string of the new key — the user
+     * must see the SAME six digits on both devices (a spoofed beacon produces
+     * a different key, and the digits won't match).
+     */
+    data class Done(val peerName: String, val fingerprint: String = "") : PairingUi()
     data class Failed(val message: String) : PairingUi()
 }
 
@@ -386,6 +391,10 @@ class LanSyncManager @Inject constructor(
             for (d in discovered.values) {
                 if (!store.isPaired(d.deviceId)) continue
                 if (d.deviceId in authBlocked) continue
+                // K-27: beacons are unauthenticated — a spoofed one must not
+                // steer our auto-connect at an arbitrary LAN port (only the
+                // fixed protocol port is trusted for unattended reconnects).
+                if (d.tcpPort != SyncProtocol.TCP_PORT) continue
                 if (liveConnFor(d.deviceId) != null) continue
                 val last = lastConnectAttempt[d.deviceId] ?: 0L
                 if (now - last < 10_000L) continue
@@ -531,7 +540,13 @@ class LanSyncManager @Inject constructor(
         c.peerName = o.str("name")?.take(64) ?: "Устройство"
         c.peerPlatform = o.str("platform")
         c.peerNonce = nonce
-        o.long("ts")?.let { c.clock.seed(it - SyncClock.now()) }
+        // K-27: hello.ts is UNAUTHENTICATED — an attacker could poison the
+        // clock offset and slide the signed-frame replay window. Seed only a
+        // clamped hint; authenticated ping/pong samples take over right after.
+        o.long("ts")?.let {
+            val raw = it - SyncClock.now()
+            if (raw in -HELLO_SEED_CLAMP_MS..HELLO_SEED_CLAMP_MS) c.clock.seed(raw)
+        }
         // No store.rename here: hello is unauthenticated, so anyone could
         // relabel a paired device. onReady renames once the key checked out.
 
@@ -949,7 +964,12 @@ class LanSyncManager @Inject constructor(
                 c.sendPlain(PairOkMsg(proof = responder.okProof()))
                 c.pairResponder = null
                 pairingConn = null
-                _pairing.value = PairingUi.Done(c.peerName ?: "Устройство")
+                // K-27: show the key fingerprint so the user can verify they
+                // paired with the real device, not a spoofed beacon's owner.
+                _pairing.value = PairingUi.Done(
+                    c.peerName ?: "Устройство",
+                    SyncCrypto.pairFingerprint(key, myId, pid)
+                )
                 startAuth(c, key)
                 publish()
             }
@@ -972,7 +992,11 @@ class LanSyncManager @Inject constructor(
         pairingConn = null
         c.isPairRequester = false
         c.pairPendingKey = null
-        _pairing.value = PairingUi.Done(c.peerName ?: "Устройство")
+        // K-27: same fingerprint the responder shows — the user compares them.
+        _pairing.value = PairingUi.Done(
+            c.peerName ?: "Устройство",
+            SyncCrypto.pairFingerprint(key, myId, pid)
+        )
         startAuth(c, key)
         publish()
     }
@@ -1389,6 +1413,8 @@ class LanSyncManager @Inject constructor(
         const val MAX_PREAUTH_TOTAL = 64
         /** Typical A2DP / LE Audio buffering; the user trim covers the rest. */
         const val BT_OUTPUT_ALLOWANCE_MS = 200
+        /** K-27: max clock hint accepted from an UNAUTHENTICATED hello.ts. */
+        const val HELLO_SEED_CLAMP_MS = 5_000L
         val FATAL_CODES = setOf(
             ErrorCodes.BAD_JSON, ErrorCodes.FRAME_TOO_LARGE, ErrorCodes.UNSUPPORTED_VERSION, ErrorCodes.NOT_PAIRED,
             ErrorCodes.AUTH_FAILED, ErrorCodes.BAD_FRAME, ErrorCodes.BAD_MAC, ErrorCodes.REPLAY,

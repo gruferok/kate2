@@ -362,6 +362,31 @@ durationMs, atMonotonicNs?)`, `setRate(lane, ratio)`, `setGain(lane, dB)`,
 2. **Экспорт из v1.** Экран «Экспорт для v2» в v1 пишет
    `/sdcard/EMO/.emo/export/v1-export.json`: все таблицы, настройки, токен по
    согласию. Единственное изменение, вносимое в v1. Путь без root.
+   **РЕАЛИЗОВАНО в Пачке 3 (K-24), с коррекцией секретов** — см. ниже.
+
+> **Коррекция (Пачка 3, обязательна).**
+>
+> 1. **Android Keystore ЗАПРЕЩЁН** для шифрования `v1-export.json`. Ключ
+>    Keystore гибнет при `adb uninstall` и при смене подписи и недоступен из
+>    нового applicationId (`app.emo.player`) — копия превратилась бы в кирпич
+>    ровно тогда, когда она нужна. Файл — обычный JSON без шифрования.
+> 2. **Секреты по умолчанию не экспортируются**: `user_session` (токены VK),
+>    `vk_auth_cache`, `lan_sync` (ключи сопряжения) никогда не попадают в
+>    файл; пути 2 и 3 требуют одного входа в VK после переноса. Реализация:
+>    белый список таблиц (`tracks, library_tracks, liked_tracks, playlists,
+>    playlist_tracks, sync_playlists, eq_profiles, track_eq_overrides,
+>    search_history`, `pending_playlist_ops`; `download_queue` и
+>    `pending_upload` не переносятся) и файлов настроек (`app_settings`,
+>    `playback_state`, `storage_migration`, `eq_prefs`) + фильтр имён ключей
+>    (`token|secret|password|auth|…`) как последний рубеж.
+> 3. Опциональный блок секретов (если когда-либо понадобится) — только с
+>    паролем пользователя: PBKDF2-HMAC-SHA256 200 000 итераций, соль 16 Б,
+>    AES-256-GCM, IV 12 Б. Без пароля секреты не пишутся вовсе.
+> 4. Атомарность записи: `v1-export.json.part` → fsync → `rename`; «хвосты»
+>    `.part` подчищает `sweepStaleTempFiles()`. Импорт валидирует
+>    `exportFormatVersion=1`, `dbSchemaVersion=14` и `roomIdentityHash`
+>    (`53c3532fd3c9659691ee054b77c846cc`), меняет все таблицы одной
+>    транзакцией и завершается `reconcileCacheWithDisk` + `rebuildCategoryLinks`.
 3. **Скан файлов.** Дерево `/sdcard/EMO/` общее; v2 читает теги и
    восстанавливает `tracks` + `media_variants(on_disk)`. VK-id в тегах v1 нет
    (v2 начнёт их писать, §5.4), поэтому лайки и плейлисты VK этим путём не

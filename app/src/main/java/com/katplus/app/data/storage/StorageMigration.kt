@@ -3,6 +3,8 @@ package com.katplus.app.data.storage
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
 import com.katplus.app.data.cache.MusicCacheManager
+import com.katplus.app.data.cache.SpanValidator
+import com.katplus.app.data.cache.spanSnapshot
 import com.katplus.app.data.local.dao.LibraryTrackDao
 import com.katplus.app.data.local.dao.LikedTrackDao
 import com.katplus.app.data.local.dao.PlaylistDao
@@ -348,6 +350,8 @@ class StorageMigration @Inject constructor(
             add(esm.likedDir)
             add(esm.playlistsDir)
             addAll(esm.playlistsDir.listFiles()?.filter { it.isDirectory }.orEmpty())
+            // K-24: stale `v1-export.json.part` after a crash mid-export.
+            add(esm.exportDir)
         }
         dirs.forEach { dir ->
             dir.listFiles().orEmpty().forEach { f ->
@@ -560,9 +564,11 @@ class StorageMigration @Inject constructor(
         val cacheKeys = cache.keys
         for (key in cacheKeys) {
             try {
-                val spans = cache.getCachedSpans(key)
-                val totalBytes = spans.sumOf { it.length }
-                if (totalBytes < MIN_BYTES) continue
+                // K-09c: an island must not restore isCached — require complete
+                // contiguous spans from offset 0 (exact rule set in SpanValidator).
+                val (spans, known) = cache.spanSnapshot(key)
+                val totalBytes = SpanValidator.totalBytes(spans)
+                if (totalBytes < MIN_BYTES || !SpanValidator.isComplete(spans, known)) continue
                 val existing = trackDao.getTrackById(key) ?: continue
                 if (!existing.isCached) {
                     trackDao.updateTrack(existing.copy(isCached = true, localFilePath = "cache://$key"))
@@ -2338,18 +2344,14 @@ class StorageMigration @Inject constructor(
      * A hole or a truncated segment makes a stitched payload corrupt but
      * plausible, so callers must treat the resource as absent and keep the
      * cached bytes untouched.
+     *
+     * K-09c: delegates to the shared [SpanValidator] — one rule set for every
+     * "is this resource complete?" decision in the codebase.
      */
-    private fun spansAreContiguous(spans: List<androidx.media3.datasource.cache.CacheSpan>): Boolean {
-        var expected = 0L
-        for (span in spans) {
-            if (span.length <= 0) return false
-            if (span.position != expected) return false
-            val f = span.file ?: return false
-            if (!f.exists() || f.length() != span.length) return false
-            expected += span.length
-        }
-        return expected > 0
-    }
+    private fun spansAreContiguous(spans: List<androidx.media3.datasource.cache.CacheSpan>): Boolean =
+        SpanValidator.isComplete(spans.map {
+            SpanValidator.Span(it.position, it.length, it.file?.length() ?: -1L)
+        })
 
     private fun readCacheKeyBytes(cache: androidx.media3.datasource.cache.Cache, key: String): ByteArray? {
         val spans = cache.getCachedSpans(key).sortedBy { it.position }

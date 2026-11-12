@@ -3,9 +3,14 @@ package com.katplus.app.utils
 import android.util.Log
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
 
 object RootUtils {
     private const val TAG = "RootUtils"
+
+    // K-29: a wedged Magisk prompt must never hang the calling thread
+    // forever — give su a deadline and kill it on timeout.
+    private const val ROOT_TIMEOUT_SECONDS = 15L
 
     fun executeAsRoot(command: String): String? {
         return try {
@@ -16,15 +21,29 @@ object RootUtils {
                 .redirectErrorStream(true)
                 .start()
 
+            // Drain the pipe on a side thread: reading on THIS thread would
+            // block on a hung su prompt and make the waitFor timeout useless.
             val output = StringBuilder()
-            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    output.append(line).append("\n")
-                }
+            val reader = Thread {
+                try {
+                    BufferedReader(InputStreamReader(process.inputStream)).use { br ->
+                        var line: String?
+                        while (br.readLine().also { line = it } != null) {
+                            synchronized(output) { output.append(line).append("\n") }
+                        }
+                    }
+                } catch (_: Exception) { /* stream closed by destroyForcibly */ }
             }
+            reader.start()
 
-            val exitValue = process.waitFor()
+            if (!process.waitFor(ROOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                Log.e(TAG, "Root command timed out after ${ROOT_TIMEOUT_SECONDS}s — killing su")
+                process.destroyForcibly()
+                reader.join(1_000)
+                return null
+            }
+            reader.join(2_000)
+            val exitValue = process.exitValue()
             Log.d(TAG, "Command exited with code: $exitValue")
             if (exitValue == 0) {
                 output.toString().trim()
@@ -56,7 +75,10 @@ object RootUtils {
         val sourcePath = "/data/data/com.vkontakte.android/shared_prefs/single_file_pref.xml"
         val tempPath = "/data/local/tmp/vk_token_temp.xml"
 
-        val copyCmd = "cp $sourcePath $tempPath && chmod 666 $tempPath"
+        // K-29: 600, not 666 — the temp file holds an access token and lives in
+        // a world-readable directory; every app on the device could read 666.
+        // Root can still read it for the `cat` below.
+        val copyCmd = "cp $sourcePath $tempPath && chmod 600 $tempPath"
         val copyResult = executeAsRoot(copyCmd)
 
         if (copyResult != null) {

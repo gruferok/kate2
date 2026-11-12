@@ -20,9 +20,42 @@ class LibraryLayoutTest {
         assertEquals("_", LibraryLayout.sanitize(".."))
         assertEquals("_", LibraryLayout.sanitize("."))
         assertEquals("_", LibraryLayout.sanitize(" ... "))
+        assertEquals("_", LibraryLayout.sanitize(" .. "))
         // A dot-prefixed name is still a normal (hidden) file, not a traversal.
         assertEquals(".hidden", LibraryLayout.sanitize(".hidden"))
         assertEquals("..a", LibraryLayout.sanitize("..a"))
+    }
+
+    @Test fun sanitize_strips_trailing_dots_and_spaces() {
+        // FAT/exFAT silently strip trailing dots/spaces — write the final name.
+        assertEquals("Intro", LibraryLayout.sanitize("Intro..."))
+        assertEquals("a", LibraryLayout.sanitize("a."))
+        assertEquals("a", LibraryLayout.sanitize("a ."))
+        // Trailing-dot forms of a pure-dot name still collapse to "_".
+        assertEquals("_", LibraryLayout.sanitize("..."))
+    }
+
+    @Test fun sanitize_never_returns_a_path_segment_that_escapes_its_dir() {
+        // K-43 second site: playlistDir = File(playlistsDir, sanitize(name)) —
+        // whatever the VK server calls the playlist, the resolved path must
+        // stay INSIDE playlistsDir.
+        val playlistsDir = java.io.File("/tmp/EMO/Playlists")
+        for (adversarial in listOf(
+            "..", ".", "...", " .. ", ". . .", "./..", "a/../../b", "a/b",
+            "..\\..", "CON.", "\u0000..", "..\u0000", " ..", ".. ", "...."
+        )) {
+            val resolved = java.io.File(playlistsDir, LibraryLayout.sanitize(adversarial))
+            val parent = resolved.canonicalFile.parentFile
+            assertEquals("escaped for '$adversarial' -> ${resolved.path}",
+                playlistsDir.canonicalFile, parent)
+        }
+    }
+
+    @Test fun safeSegment_makes_ids_path_safe() {
+        // `local:<uuid>` ids carry ':' and '/'; one helper serves audioFile and
+        // the custom-cover path builder (K-43: no duplicated sanitizer copies).
+        assertEquals("local_123e4567-e89b", LibraryLayout.safeSegment("local:123e4567-e89b"))
+        assertEquals("a_b_c", LibraryLayout.safeSegment("a/b\\c"))
     }
 
     @Test fun fileName_builds_artist_dash_title_dot_ext() {

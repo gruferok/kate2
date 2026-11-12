@@ -105,8 +105,29 @@ class VkTokenRefresher @Inject constructor(
             val proc = ProcessBuilder("su", "-mm", "-c", "cat $VK_PREFS_PATH")
                 .redirectErrorStream(false)
                 .start()
-            val out = proc.inputStream.bufferedReader().readText()
-            val finished = proc.waitFor()
+            // Drain on a side thread so a hung su prompt can't block us before
+            // the waitFor deadline below (K-29).
+            val sb = StringBuilder()
+            val reader = Thread {
+                try {
+                    proc.inputStream.bufferedReader().use { br ->
+                        var line: String?
+                        while (br.readLine().also { line = it } != null) {
+                            synchronized(sb) { sb.append(line).append("\n") }
+                        }
+                    }
+                } catch (_: Exception) { /* closed by destroyForcibly */ }
+            }
+            reader.start()
+            if (!proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                reader.join(1_000)
+                Log.w(TAG, "readPrefsAsRoot: su timed out")
+                return null
+            }
+            reader.join(2_000)
+            val finished = proc.exitValue()
+            val out = synchronized(sb) { sb.toString() }
             if (finished != 0 || out.isBlank()) null else out
         } catch (e: Exception) {
             Log.w(TAG, "readPrefsAsRoot: su unavailable: ${e.message}")

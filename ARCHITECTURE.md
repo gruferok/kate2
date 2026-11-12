@@ -45,15 +45,21 @@ bump Room, or change a cross-cutting invariant.
 - `MockMusicRepository` — used in `@Preview`; stub for every interface method.
 
 ### `data/local/`
-- `AppDatabase` — Room **schema v10**. Tables: `tracks / library_tracks / liked_tracks / playlists / playlist_tracks / sync_playlists / download_queue / eq_profiles / track_eq_overrides / pending_uploads`. Explicit migrations (`MIGRATION_6_7` … `MIGRATION_9_10`); never destructive. Versions 1–5 are pre-release.
+- `AppDatabase` — Room **schema v14** (identityHash `53c3532f…846cc`, exported at `app/schemas/com.katplus.app.data.local.AppDatabase/14.json`, byte-verified in CI). Tables: `tracks / download_queue / sync_playlists / playlist_tracks / library_tracks / liked_tracks / playlists / eq_profiles / track_eq_overrides / pending_upload / pending_playlist_ops / search_history`. Explicit migrations (`MIGRATION_6_7` … `MIGRATION_13_14`); never destructive. Versions 1–5 are pre-release.
 - DAOs in `dao/`. Notable: `PlaylistTrackEntity` has explicit `Index("trackId")` for join performance; junction tables expose `removeUrlIdRows()` for the corruption-repair pass.
+
+### `data/backup/` — K-24 export / restore (v1 → v2 transfer)
+- `BackupSpec` — the contract: exportFormatVersion=1, dbSchemaVersion, `roomIdentityHash` gate; whitelisted tables (no `download_queue`/`pending_upload`) and non-secret pref files. Secrets (`user_session`, `vk_auth_cache`, `lan_sync`) are never written — and never encrypted with Android Keystore (the key dies with the app UID/signature; see `docs/v2/01-architecture.md` §9).
+- `LibraryExportSerializer` — pure Gson JSON round-trip with typed pref markers and a `{"$hex": …}` BLOB marker. Unit-tested including the no-token-leak guarantee.
+- `LibraryExportManager` — Cursor dump → `/sdcard/EMO/.emo/export/v1-export.json` via `.part` → fsync → rename; restore validates the version/hash gate then swaps all tables in one `withTransaction` (FKs parked around it), restores prefs, runs `reconcileCacheWithDisk()` + `rebuildCategoryLinks()`. UI: Настройки → «Резервная копия и перенос».
 
 ### `data/cache/`
 - `MusicCacheManager` — singleton `SimpleCache` at `cache/media3_cache/` with `NoOpCacheEvictor` (unbounded — explicit downloads must never disappear silently). Exposes a `CacheDataSource.Factory` that fans out file/asset/content/http upstreams.
 - `DownloadManager` — concurrency-1 queue with retry+backoff. Auto-resumes on cold start (init block kicks `startProcessing()` if `pending > 0`) and on network restoration. After each successful download calls `storageMigration.migrateOneTrack(trackId)` so HLS bytes immediately get remuxed to `.m4a`.
 - `NetworkAvailability` — `ConnectivityManager` callback wrapped in `StateFlow<Boolean>`.
-- `CacheJanitor` — startup sweep of orphan files and stale `isCached=1` rows. Idempotent.
-- `CacheRecovery` — startup rebuild of Room rows from SimpleCache keys. Filters non-VK-shaped keys (URL segments) so it doesn't pollute the DB.
+- `CacheJanitor` — startup sweep of orphan files and stale `isCached=1` rows. Idempotent. Runs as a sequenced `runOnce().join()` in the App cold-start chain (K-28: no concurrent first-touch with `CacheRecovery`).
+- `CacheRecovery` — startup rebuild of Room rows from SimpleCache keys. Filters non-VK-shaped keys (URL segments) so it doesn't pollute the DB. Same sequenced chain (K-28).
+- `SpanValidator` (K-09c) — the single source of truth for "is this span set a complete, contiguous object?": zero offset, adjacency, `span.file.length() == span.length`, sum == `knownLength`. Called before any span gluing/`removeSpan` (CacheRecovery, DownloadManager, StorageMigration heal).
 
 ### `data/storage/` — external visible storage (`/sdcard/EMO/`)
 - `ExternalStorageManager` — owns the `/sdcard/EMO/{_audio, My Music, Liked, Playlists}` tree. Builds symlinks via `Files.createSymbolicLink` with a `.m3u8` fallback when FUSE rejects them. Requires `MANAGE_EXTERNAL_STORAGE` (Android 11+).

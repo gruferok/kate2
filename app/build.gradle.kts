@@ -74,17 +74,36 @@ android {
 
     signingConfigs {
         create("releaseLocal") {
-            // Deliberately the DEBUG keystore, not a fresh one. The phone already
+            // K-24: a real release keystore can be injected via gradle.properties
+            // or the environment (see docs/RELEASE_SIGNING.md):
+            //   EMO_RELEASE_STORE_FILE / EMO_RELEASE_STORE_PASSWORD /
+            //   EMO_RELEASE_KEY_ALIAS  / EMO_RELEASE_KEY_PASSWORD
+            // All four must be present to be used. Without them the build falls
+            // back to the DEBUG keystore below — deliberately. The phone already
             // carries a debug-signed install of com.vkontakte.music; Android only
             // lets an update replace it if the signature matches. Signing release
             // with the same key is therefore what makes `adb install -r` an
             // in-place upgrade instead of an uninstall — and an uninstall would
             // take the Room DB and every downloaded file in /sdcard/EMO with it.
-            // Swap in a real keystore before this is ever distributed.
-            storeFile = File(System.getProperty("user.home"), ".android/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            fun signingValue(name: String): String? =
+                (project.findProperty(name) as? String)?.takeIf { it.isNotBlank() }
+                    ?: System.getenv(name)?.takeIf { it.isNotBlank() }
+
+            val storePath = signingValue("EMO_RELEASE_STORE_FILE")
+            val storePass = signingValue("EMO_RELEASE_STORE_PASSWORD")
+            val alias = signingValue("EMO_RELEASE_KEY_ALIAS")
+            val keyPass = signingValue("EMO_RELEASE_KEY_PASSWORD")
+            if (storePath != null && storePass != null && alias != null && keyPass != null) {
+                storeFile = file(storePath)
+                storePassword = storePass
+                keyAlias = alias
+                keyPassword = keyPass
+            } else {
+                storeFile = File(System.getProperty("user.home"), ".android/debug.keystore")
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
 

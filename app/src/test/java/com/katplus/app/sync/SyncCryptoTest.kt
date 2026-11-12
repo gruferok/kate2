@@ -47,6 +47,13 @@ class SyncCryptoTest {
         assertEquals("41f6a288247f558104f006f2dc3ab0ba856bab4dbfed523d61b53613e9324ab6", SyncCrypto.okProof(key, responder))
     }
 
+    @Test fun pairFingerprint_matchesDocVector_andIsOrderIndependent() {
+        // K-27: the short-auth-string both devices show after pairing.
+        val key = keyHex.hexToBytes()
+        assertEquals("716679", SyncCrypto.pairFingerprint(key, requester, responder))
+        assertEquals("716679", SyncCrypto.pairFingerprint(key, responder, requester))
+    }
+
     @Test fun frameMac_matchesDocVectors() {
         val key = keyHex.hexToBytes()
         assertEquals(

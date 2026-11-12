@@ -70,6 +70,21 @@ public static class SyncCrypto
 
     public static string OkProof(byte[] key, string responderId) => ToHex(HmacSha256(key, $"{PairPrefix}|ok|{responderId}"));
 
+    /// <summary>
+    /// K-27: short-auth-string fingerprint of a fresh pairing key — both
+    /// devices display the same six digits and the user compares them. A
+    /// spoofed beacon's impostor establishes a different key, so the digits
+    /// differ. Ids are canonicalised (ordinal-sorted) so requester and
+    /// responder derive the identical value. Mirrors SyncCrypto.pairFingerprint.
+    /// </summary>
+    public static string PairFingerprint(byte[] key, string idA, string idB)
+    {
+        var (a, b) = string.CompareOrdinal(idA, idB) <= 0 ? (idA, idB) : (idB, idA);
+        var mac = HmacSha256(key, $"{PairPrefix}|fp|{a}|{b}");
+        int n = (((mac[0] & 0xff) << 16) | ((mac[1] & 0xff) << 8) | (mac[2] & 0xff)) % 1_000_000;
+        return n.ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /// <summary>Decimal integers via invariant formatting: no leading zeros, no '+'.</summary>
     public static string Canonical(string sid, string senderId, long seq, long ts, string p) =>
         string.Concat(FramePrefix, "|", sid, "|", senderId, "|",

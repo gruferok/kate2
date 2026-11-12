@@ -131,7 +131,10 @@ public sealed class PlayQueue
 
     /// <summary>
     /// Removing the playing slot keeps the index (the next track shifts into
-    /// it); removing above it shifts the pointer back by one.
+    /// it); removing above it shifts the pointer back by one. K-15: when the
+    /// playing slot is removed, <see cref="Current"/> becomes the SUCCESSOR —
+    /// the caller must start it (or stop when the queue empties) so the audio
+    /// follows the queue instead of finishing a deleted track.
     /// </summary>
     public void RemoveAt(int index)
     {

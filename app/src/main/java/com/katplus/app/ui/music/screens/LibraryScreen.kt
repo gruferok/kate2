@@ -445,6 +445,10 @@ fun LibraryScreen(
     }
 }
 
+/** K-24: human-readable export timestamp for the settings screen. */
+private fun formatExportDate(ms: Long): String =
+    java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
+
 @Composable
 private fun SettingsDialog(
     viewModel: MusicViewModel,
@@ -477,6 +481,16 @@ private fun SettingsDialog(
     var showReportDialog by remember { mutableStateOf(false) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var showCacheAllConfirm by remember { mutableStateOf(false) }
+    // K-24: restore overwrites the database — always confirm first.
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+    var exportAtMs by remember { mutableStateOf(viewModel.exportTimestampMs()) }
+    val backupInfo by viewModel.infoMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(backupInfo) {
+        // The export file's mtime lands with the atomic rename; re-read it as
+        // soon as the operation reports its outcome.
+        if (backupInfo != null) exportAtMs = viewModel.exportTimestampMs()
+    }
 
     LaunchedEffect(clearCacheState) {
         if (clearCacheState != null && !clearCacheState!!.startsWith("Очистка")) {
@@ -512,6 +526,36 @@ private fun SettingsDialog(
                 viewModel.sendReport(text, attachLog)
             },
             onDismiss = { if (!reportSending) showReportDialog = false }
+        )
+    }
+
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            containerColor = Layer,
+            title = { Text("Восстановление из копии", color = White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "База данных будет перезаписана данными резервной копии" +
+                        (if (exportAtMs > 0) " от ${formatExportDate(exportAtMs)}" else "") +
+                        ". Действие нельзя отменить. Продолжить?",
+                    color = Gray,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showRestoreConfirm = false
+                    viewModel.importBackup()
+                }) {
+                    Text("Восстановить", color = Pink)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) {
+                    Text("Отмена", color = Gray)
+                }
+            }
         )
     }
 
@@ -722,6 +766,77 @@ private fun SettingsDialog(
                     TextButton(onClick = onOpenLogs) {
                         Text("Открыть", color = Blush)
                     }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // ── Резервная копия и перенос (K-24) ──────────────────────────
+                // Экспорт медиатеки в /sdcard/EMO/.emo/export/v1-export.json:
+                // только данные и несекретные настройки, без токенов VK.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Void)
+                        .padding(vertical = 10.dp, horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FileUpload,
+                        contentDescription = null,
+                        tint = Blush
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Резервная копия и перенос",
+                            color = White,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = "Медиатека, плейлисты и настройки сохраняются в /sdcard/EMO/.emo/export/v1-export.json. Токены VK в копию не включаются.",
+                            color = Gray,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = if (exportAtMs > 0) "Копия от ${formatExportDate(exportAtMs)}" else "Копия не найдена",
+                            color = if (exportAtMs > 0) Blush else Gray,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Button(
+                    onClick = { viewModel.exportBackup() },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Pink)
+                ) {
+                    Text("Экспортировать медиатеку")
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Button(
+                    onClick = { showRestoreConfirm = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = exportAtMs > 0,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Void,
+                        contentColor = Blush
+                    )
+                ) {
+                    Text("Восстановить из копии")
+                }
+
+                if (backupInfo != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = backupInfo!!,
+                        color = if (backupInfo!!.startsWith("Ошибка")) Pink else Blush,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

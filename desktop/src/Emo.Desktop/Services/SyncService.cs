@@ -1209,7 +1209,10 @@ public sealed class SyncService : ObservableObject, IDisposable
         var d = GetOrAdd(peer, c.PeerName, c.PeerHello.Platform);
         d.IsPaired = true;
         if (Prompt?.Connection == c) Prompt = null;
-        _main.Toast($"Сопряжено: «{c.PeerName}»");
+        // K-27: show the key fingerprint — the phone displays the same six
+        // digits; a mismatch means the beacon was spoofed, forget the device.
+        var fp = SyncCrypto.PairFingerprint(key, MyId, peer);
+        _main.Toast($"Сопряжено: «{c.PeerName}». Код сверки: {fp[..3]} {fp[3..]} — он должен совпадать с кодом на телефоне.");
     }
 
     internal async Task SubmitPinAsync(SyncPrompt p)

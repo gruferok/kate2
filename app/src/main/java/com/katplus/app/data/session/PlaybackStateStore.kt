@@ -22,6 +22,7 @@ class PlaybackStateStore @Inject constructor(
         context.getSharedPreferences("playback_state", Context.MODE_PRIVATE)
 
     data class Snapshot(
+        /** Blank when the snapshot carries only a queue (K-18: nothing loaded). */
         val trackId: String,
         val positionMs: Long,
         val queueTrackIds: List<String>,
@@ -49,11 +50,13 @@ class PlaybackStateStore @Inject constructor(
 
     fun load(): Snapshot? {
         val trackId = prefs.getString(KEY_TRACK_ID, null) ?: return null
-        if (trackId.isBlank()) return null
         val queue = prefs.getString(KEY_QUEUE, "")
             ?.split(QUEUE_SEPARATOR)
             ?.filter { it.isNotBlank() }
             ?: emptyList()
+        // K-18: a queue with no current track is still worth restoring; only a
+        // snapshot with neither track nor queue is empty.
+        if (trackId.isBlank() && queue.isEmpty()) return null
         return Snapshot(
             trackId = trackId,
             positionMs = prefs.getLong(KEY_POSITION, 0L),

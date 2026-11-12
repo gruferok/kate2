@@ -24,15 +24,34 @@ object LibraryLayout {
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(120)
-        // K-43: a name made only of dots is a path segment, not a name.
-        // `File(dir, "..")` resolves to the PARENT directory, so a playlist
-        // called ".." (the name comes straight from the VK account, see
-        // MusicRepositoryImpl.createPlaylist) placed its files in EMO/ instead
-        // of EMO/Playlists/<name>. Slashes never survive the replace above, so
-        // this is the only way out of the target directory.
-        if (cleaned.isNotEmpty() && cleaned.all { it == '.' }) return "_"
-        return cleaned.ifBlank { "untitled" }
+            // K-43: FAT/exFAT silently strip trailing dots and spaces — "a."
+            // would be stored as "a" and later resolve to a DIFFERENT name than
+            // we recorded. Strip them ourselves so the name we write is the
+            // name that stays. Mirrors desktop FileNames.Sanitize.
+            .trimEnd('.', ' ')
+        if (cleaned.isEmpty()) {
+            // K-43: a name made only of dots is a path segment, not a name.
+            // `File(dir, "..")` resolves to the PARENT directory and
+            // `File(dir, ".")` to the directory itself, so a playlist called
+            // ".." (the name comes straight from the VK account, see
+            // MusicRepositoryImpl.createPlaylist) placed its files in EMO/
+            // instead of EMO/Playlists/<name>. Slashes never survive the
+            // replace above, so dots are the only way out of the target
+            // directory — anything that trims down to pure dots becomes "_".
+            val trimmed = s.trim()
+            return if (trimmed.isNotEmpty() && trimmed.all { it == '.' }) "_" else "untitled"
+        }
+        return cleaned
     }
+
+    /**
+     * Make a raw identifier safe as ONE path segment (track ids like
+     /// `local:<uuid>` carry `:` and `/`). Single source of truth for the
+     * id → file-name mapping — `ExternalStorageManager.audioFile` and
+     * `coverSafeId` both delegate here (K-43: one tested helper, no copies).
+     */
+    fun safeSegment(id: String): String =
+        id.replace('/', '_').replace(':', '_').replace('\\', '_')
 
     /** "Artist - Title", sanitized (no extension). */
     fun baseName(artist: String, title: String): String = sanitize("$artist - $title")

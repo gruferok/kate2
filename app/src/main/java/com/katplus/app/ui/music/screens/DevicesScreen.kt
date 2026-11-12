@@ -547,7 +547,28 @@ fun PairingDialogs(
             onDismissRequest = onDismissResult,
             containerColor = Layer,
             title = { Text("Готово", color = White, fontWeight = FontWeight.Bold) },
-            text = { Text("«${state.peerName}» сопряжено.", color = Gray) },
+            text = {
+                Column {
+                    Text("«${state.peerName}» сопряжено.", color = Gray)
+                    if (state.fingerprint.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        // K-27: short-auth-string — the same six digits must be
+                        // on both devices; a mismatch means a spoofed beacon.
+                        Text(
+                            state.fingerprint.chunked(3).joinToString(" "),
+                            color = Pink,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Сверьте эти цифры с кодом на другом устройстве — они должны совпадать.",
+                            color = Gray,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
             confirmButton = { TextButton(onClick = onDismissResult) { Text("OK", color = Blush) } }
         )
         is PairingUi.Failed -> AlertDialog(

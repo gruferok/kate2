@@ -42,6 +42,9 @@ if [[ ! -x "$KOTLINC" ]]; then
 fi
 
 PROD=(
+    app/src/main/java/com/katplus/app/data/backup/BackupSpec.kt
+    app/src/main/java/com/katplus/app/data/backup/LibraryExportSerializer.kt
+    app/src/main/java/com/katplus/app/data/cache/SpanValidator.kt
     app/src/main/java/com/katplus/app/data/eq/EqBand.kt
     app/src/main/java/com/katplus/app/data/log/LogRedactor.kt
     app/src/main/java/com/katplus/app/data/remote/model/Friend.kt
@@ -53,6 +56,7 @@ PROD=(
     app/src/main/java/com/katplus/app/data/repository/VkApiError.kt
     app/src/main/java/com/katplus/app/data/repository/VkApiRequest.kt
     app/src/main/java/com/katplus/app/data/repository/VkCatalogParser.kt
+    app/src/main/java/com/katplus/app/data/repository/VkRetryPolicy.kt
     app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt
     app/src/main/java/com/katplus/app/data/storage/Mp3Encoder.kt
     app/src/main/java/com/katplus/app/service/MediaCommandBus.kt
@@ -64,16 +68,21 @@ PROD=(
     app/src/main/java/com/katplus/app/sync/SyncPlayerBridge.kt
     app/src/main/java/com/katplus/app/sync/SyncProtocol.kt
     app/src/main/java/com/katplus/app/ui/music/DiscoveryState.kt
+    app/src/main/java/com/katplus/app/ui/music/RepeatMirror.kt
 )
 
 TESTS=(
+    app/src/test/java/com/katplus/app/data/backup/LibraryExportSerializerTest.kt
+    app/src/test/java/com/katplus/app/data/cache/SpanValidatorTest.kt
     app/src/test/java/com/katplus/app/data/log/LogRedactorTest.kt
     app/src/test/java/com/katplus/app/data/repository/LibraryMergeTest.kt
     app/src/test/java/com/katplus/app/data/repository/PageCursorTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkApiRequestTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkCatalogParserTest.kt
+    app/src/test/java/com/katplus/app/data/repository/VkRetryPolicyTest.kt
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
+    app/src/test/java/com/katplus/app/ui/music/RepeatMirrorTest.kt
     app/src/test/java/com/katplus/app/sync/ClockAndFollowTest.kt
     app/src/test/java/com/katplus/app/sync/PairingResponderTest.kt
     app/src/test/java/com/katplus/app/sync/SecureChannelTest.kt
@@ -81,13 +90,17 @@ TESTS=(
 )
 
 TEST_CLASSES=(
+    com.katplus.app.data.backup.LibraryExportSerializerTest
+    com.katplus.app.data.cache.SpanValidatorTest
     com.katplus.app.data.log.LogRedactorTest
     com.katplus.app.data.repository.LibraryMergeTest
     com.katplus.app.data.repository.PageCursorTest
     com.katplus.app.data.repository.VkApiRequestTest
     com.katplus.app.data.repository.VkCatalogParserTest
+    com.katplus.app.data.repository.VkRetryPolicyTest
     com.katplus.app.data.storage.LibraryLayoutTest
     com.katplus.app.service.MediaCommandBusTest
+    com.katplus.app.ui.music.RepeatMirrorTest
     com.katplus.app.sync.ClockSyncTest
     com.katplus.app.sync.FollowSyncTest
     com.katplus.app.sync.SyncCodecTest
