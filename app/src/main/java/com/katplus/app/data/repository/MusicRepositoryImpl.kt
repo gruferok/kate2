@@ -20,9 +20,7 @@ import com.katplus.app.data.remote.NativeVkClient
 import com.katplus.app.data.remote.model.Friend
 import com.katplus.app.data.remote.model.TrackObject
 import java.net.SocketTimeoutException
-import java.net.URLEncoder
 import java.net.UnknownHostException
-import java.security.MessageDigest
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -31,6 +29,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -65,14 +64,10 @@ class MusicRepositoryImpl @Inject constructor(
     private val VK_OFFICIAL_CLIENT_ID = "2274003"
     private val VK_OFFICIAL_CLIENT_SECRET = "hHbZxrka2uZ6jB1inYsH"
 
-    private fun md5Hex(input: String): String =
-        MessageDigest.getInstance("MD5").digest(input.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-
-    private fun signParams(method: String, params: Map<String, String>): String {
-        val sorted = params.toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }
-        return md5Hex("/method/$method?$sorted$VK_OFFICIAL_CLIENT_SECRET")
-    }
+    // K-04: request assembly and the VK `sig` live in [VkApiRequest] —
+    // pure Kotlin, unit-tested (VkApiRequestTest). The signature formula is
+    // unchanged: md5("/method/<m>?<sorted raw k=v><secret>"), same bytes the
+    // desktop client signs (VkSigner.cs).
 
     private suspend fun performNativeRequest(
         method: String,
@@ -235,26 +230,30 @@ class MusicRepositoryImpl @Inject constructor(
         params: Map<String, String>,
         overrideToken: String?
     ): String? = withContext(Dispatchers.IO) {
-        val mutableParams = params.toMutableMap()
         val token = overrideToken ?: userSession.getToken()
-        token?.let { mutableParams["access_token"] = it }
-        mutableParams["v"] = mutableParams["v"] ?: API_VERSION
-        mutableParams["lang"] = "ru"
-        mutableParams["https"] = "1"
+        // K-04 / invariant 5: the request travels as POST + FormBody and the
+        // URL carries NO query string — `access_token`/`sig` can never leak
+        // through a logged or echoed URL. The signed bytes are unchanged:
+        // `sig` is computed over the raw params (sorted by key) before it is
+        // added, exactly as when they rode in the query string.
         // Same device_id provider feeds the OAuth login, the refresh path,
         // and every API call — VK's anti-bot fingerprints the triple and
         // invalidates tokens that don't keep them consistent.
-        mutableParams["device_id"] = deviceIdProvider.get()
-        mutableParams["client_id"] = VK_OFFICIAL_CLIENT_ID
-        mutableParams["sig"] = signParams(method, mutableParams)
-
-        val queryString = mutableParams.entries.joinToString("&") {
-            "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}"
-        }
-        val url = "$API_BASE_URL$method?$queryString"
+        val formPairs = VkApiRequest.formParams(
+            method = method,
+            params = params,
+            token = token,
+            apiVersion = API_VERSION,
+            deviceId = deviceIdProvider.get(),
+            clientId = VK_OFFICIAL_CLIENT_ID,
+            clientSecret = VK_OFFICIAL_CLIENT_SECRET
+        )
+        val formBuilder = FormBody.Builder()
+        for ((k, v) in formPairs) formBuilder.add(k, v)
 
         val request = Request.Builder()
-            .url(url)
+            .url(VkApiRequest.endpoint(API_BASE_URL, method))
+            .post(formBuilder.build())
             .header("User-Agent", userAgentProvider.userAgent())
             .header("Accept", "application/json")
             .header("X-VK-Android-Client", "new")

@@ -829,12 +829,46 @@ class StorageMigration @Inject constructor(
             if (good) ok++ else { trackDao.markUncached(t.id); bad++ }
         }
 
-        // 4) Only now remove old artifacts: numbered pool files, any .m3u8 in
-        //    the (new) Russian category dirs, and the WHOLE legacy English
-        //    category tree (My Music / Liked / Playlists) — those only ever
-        //    held .m3u8/symlink pointers into the now-deleted pool.
+        // 4) Only now remove old artifacts: any .m3u8 in the (new) Russian
+        //    category dirs and the legacy English category tree (My Music /
+        //    Liked / Playlists) — those only ever held pointers; the cleanup
+        //    keeps unexpected real files (see cleanupLegacyEnglishDirs).
+        //
+        //    K-08: numbered pool files are removed ONLY where the bytes are
+        //    provably preserved at the row's home path (target exists &&
+        //    length > 0). The pre-fix code deleted every pool file
+        //    unconditionally — with a lost/empty `tracks` table (reinstall
+        //    after a signing-key swap wipes music_db AND the KEY_*_DONE flags
+        //    while /sdcard/EMO survives, see K-24) that step destroyed the
+        //    whole live library. Unmatched pool files — no row, demoted rows,
+        //    tracks with no category — stay in place: bytes are never
+        //    destroyed here. KEY_NAMED_LAYOUT_DONE is deliberately NOT bumped
+        //    (invariant 8): this change removes a destructive action, it does
+        //    not add a repair pass, so clean installs and reset-prefs
+        //    reinstalls get the safe path by default.
         runCatching {
-            esm.audioPoolDir.listFiles()?.forEach { f -> runCatching { f.delete() } }
+            var retired = 0
+            for (t in trackDao.getCachedTracksSync()) {
+                if (t.id.startsWith("local:")) continue
+                val lp = t.localFilePath ?: continue
+                if (lp.startsWith("http") || lp.startsWith("cache://")) continue
+                val home = File(lp.removePrefix("file://"))
+                // Only a confirmed, non-empty home OUTSIDE the pool retires a
+                // pool file. A row that still lives in the pool keeps it.
+                if (!home.exists() || home.length() <= 0) continue
+                if (home.parentFile?.absolutePath == esm.audioPoolDir.absolutePath) continue
+                val safeId = t.id.replace('/', '_').replace(':', '_')
+                for (ext in AUDIO_EXTS) {
+                    val poolFile = File(esm.audioPoolDir, "$safeId.$ext")
+                    if (!poolFile.exists() || poolFile.absolutePath == home.absolutePath) continue
+                    if (runCatching { poolFile.delete() }.getOrDefault(false)) retired++
+                }
+            }
+            val leftovers = esm.audioPoolDir.listFiles()?.count { it.isFile } ?: 0
+            if (leftovers > 0) {
+                appLogger.w(TAG, "migrateToNamedLayoutOnce: kept $leftovers pool file(s) without a confirmed home (K-08)")
+            }
+            appLogger.i(TAG, "migrateToNamedLayoutOnce: retired $retired pool file(s) with confirmed homes")
             (listOf(esm.myMusicDir, esm.likedDir) + (esm.playlistsDir.listFiles()?.toList() ?: emptyList())).forEach { dir ->
                 if (dir.isDirectory) dir.listFiles { f -> f.extension.equals("m3u8", true) }?.forEach { runCatching { it.delete() } }
             }
@@ -1090,35 +1124,28 @@ class StorageMigration @Inject constructor(
     /**
      * Produce a single decodable file for [trackId] at [dest] (a staging path).
      *
-     * If the pool already holds a live file, that file is COPIED to [dest] — the
-     * home copy is left untouched, because it may be the one the player has open.
-     * Otherwise the HLS port runs into the pool (atomically, via `.part`) and the
-     * result is copied out. The staging write itself is atomic (`dest.part` then
+     * The HLS port runs into the pool (atomically, via `.part`) and the result
+     * is copied out; the home copy is left untouched, because it may be the one
+     * the player has open. The staging write itself is atomic (`dest.part` then
      * rename), so a kill can never leave a half-written file under the final name.
      *
      * Returns true on success. (K-06: the previous implementation "moved" the pool
      * file into [dest] and re-ported over the pool file, which emptied the home
      * directory and truncated a live track.)
      */
-    suspend fun portHlsToFile(trackId: String, manifestUrl: String, dest: File, cacheOnly: Boolean = false): Boolean = withContext(Dispatchers.IO) {
-        // K-06: if the pool already holds a usable file for this track, stage a
-        // copy of it instead of re-porting. The old code always called
-        // portHlsTrack, which writes into the pool — i.e. over the very file
-        // that is playing — even though this function's contract is "produce a
-        // staged file, never clobber a live home file".
-        //
-        // B1 (review 2_V14): the pool shortcut is only sound for the CACHE-ONLY
-        // path. On the download path (`cacheOnly == false`) the caller has just
-        // fetched fresh segments, and preferring whatever sits in the pool turns
-        // one bad file into a self-perpetuating failure: the staged copy fails
-        // `validatePlayable`, the track is retried 5 times and never recovers,
-        // because the poison file is what keeps being copied. Re-port instead —
-        // publication is atomic now, so a re-port cannot hurt the live file.
-        val live = if (cacheOnly) audioPoolProbe(trackId, requirePlayable = true) else null
-        val source = live ?: (
-            portHlsTrack(trackId, manifestUrl, MusicCacheManager.getCache(context), cacheOnly)
-                ?: return@withContext false
-            )
+    suspend fun portHlsToFile(trackId: String, manifestUrl: String, dest: File): Boolean = withContext(Dispatchers.IO) {
+        // B1 (review 2_V14): a pool shortcut ("copy the cached file instead of
+        // re-porting") used to sit here behind a `cacheOnly` flag. It was only
+        // sound for a cache-only caller that no longer exists (consensus §10.5),
+        // so the parameter and the branch are gone: the single caller is the
+        // download path and must re-port from fresh segments — preferring
+        // whatever sits in the pool turns one bad file into a self-perpetuating
+        // failure (the staged copy fails `validatePlayable`, the track is
+        // retried 5 times and never recovers, because the poison file is what
+        // keeps being copied). Publication is atomic, so a re-port cannot hurt
+        // the live file.
+        val source = portHlsTrack(trackId, manifestUrl, MusicCacheManager.getCache(context))
+            ?: return@withContext false
         return@withContext try {
             dest.parentFile?.mkdirs()
             val tmp = File(dest.parentFile, "${dest.name}.part")
@@ -1243,9 +1270,14 @@ class StorageMigration @Inject constructor(
             }
         }
         _mp3ConversionStatus.value = null
-        // Only claim the pass is done when nothing was left behind; otherwise
-        // the next launch retries the stragglers.
-        if (failed == 0) prefs.edit().putBoolean(KEY_MP3_CONVERT_DONE, true).apply()
+        // K-10 (R9 semantics): the flag means "the conversion pass ran to
+        // completion", NOT "every track converted". Tying it to `failed == 0`
+        // made one chronically failing track re-run the whole pass (transcode
+        // attempts, staging IO, status flicker) on EVERY cold start. Failures
+        // keep their originals (see the two "original kept" paths above) and
+        // are counted in the summary; to retry them, bump KEY_MP3_CONVERT_DONE
+        // per invariant 8 — deliberately not automated here.
+        prefs.edit().putBoolean(KEY_MP3_CONVERT_DONE, true).apply()
         val summary = "converted=$converted renamed=$renamed failed=$failed"
         appLogger.i(TAG, "convertLibraryToMp3Once: $summary")
         summary
@@ -1384,6 +1416,14 @@ class StorageMigration @Inject constructor(
             appLogger.w(TAG, "movePoolFile: too few bytes for $trackId ($totalBytes), skipping")
             return@withContext null
         }
+        // K-09a: refuse to stitch spans with a hole or a truncated backing
+        // file. The result would be corrupt-but-plausible and the spans would
+        // then be dropped on publish — so treat the resource as absent and
+        // leave the cache untouched.
+        if (!spansAreContiguous(spans)) {
+            appLogger.w(TAG, "movePoolFile: cached spans for $trackId truncated or non-contiguous — leaving cache untouched")
+            return@withContext null
+        }
         // Heuristic extension — progressive downloads from VK are .mp3 unless
         // we have a hint otherwise. Storing the wrong extension only affects
         // filename appearance; ExoPlayer's DefaultExtractorsFactory sniffs the
@@ -1401,19 +1441,28 @@ class StorageMigration @Inject constructor(
         // screen below the code that fixes it: stitch into `.part`, fsync, then
         // rename over the final name.
         val destPart = File(dest.parentFile, "${dest.name}.part")
+        // Rule 34: any orphaned `.part`/`.swap` here is owned by
+        // sweepStaleTempFiles() (6h threshold, runs from reconcileCacheWithDisk).
         runCatching { if (destPart.exists()) destPart.delete() }
         try {
             java.io.FileOutputStream(destPart).use { fos ->
                 val out = java.io.BufferedOutputStream(fos, 64 * 1024)
                 for (span in spans) {
-                    val file = span.file ?: continue
+                    val file = span.file ?: error("null span file after continuity check")
                     file.inputStream().use { it.copyTo(out) }
                 }
                 out.flush()
             }
-            syncBestEffort(destPart)
+            // K-09a: validate the stitched payload BEFORE publishing and long
+            // before any span is dropped.
+            if (destPart.length() != totalBytes) {
+                error("stitched length ${destPart.length()} != $totalBytes")
+            }
+            syncBestEffort(destPart)  // rule 35: barrier, not a gate
             if (!destPart.renameTo(dest)) error("could not publish ${destPart.name}")
-            // Drop bytes from SimpleCache now that they've moved to EMO.
+            // K-09a: spans are dropped only now — after the rename published a
+            // byte-identical copy — and only for the spans we consumed
+            // (invariant 7: per-span removal, never release/deleteRecursively).
             spans.forEach { runCatching { cache.removeSpan(it) } }
             dest
         } catch (e: Exception) {
@@ -2283,17 +2332,44 @@ class StorageMigration @Inject constructor(
         }
     }
 
+    /**
+     * K-09a/b: true only when [spans] (sorted by position) cover `[0, total)`
+     * contiguously and every backing file holds exactly `span.length` bytes.
+     * A hole or a truncated segment makes a stitched payload corrupt but
+     * plausible, so callers must treat the resource as absent and keep the
+     * cached bytes untouched.
+     */
+    private fun spansAreContiguous(spans: List<androidx.media3.datasource.cache.CacheSpan>): Boolean {
+        var expected = 0L
+        for (span in spans) {
+            if (span.length <= 0) return false
+            if (span.position != expected) return false
+            val f = span.file ?: return false
+            if (!f.exists() || f.length() != span.length) return false
+            expected += span.length
+        }
+        return expected > 0
+    }
+
     private fun readCacheKeyBytes(cache: androidx.media3.datasource.cache.Cache, key: String): ByteArray? {
         val spans = cache.getCachedSpans(key).sortedBy { it.position }
         if (spans.isEmpty()) return null
         val total = spans.sumOf { it.length }
         if (total <= 0L || total > 200L * 1024 * 1024) return null  // 200MB sanity cap
+        // K-09b: a hole or a truncated segment must read as "absent", not as a
+        // shorter-but-plausible array — every caller treats null as "not
+        // cached" and leaves the resource alone.
+        if (!spansAreContiguous(spans)) {
+            appLogger.w(TAG, "readCacheKeyBytes: $key spans truncated or non-contiguous — treating as absent")
+            return null
+        }
         val out = java.io.ByteArrayOutputStream(total.toInt())
         for (span in spans) {
             val f = span.file ?: return null
             f.inputStream().use { it.copyTo(out) }
         }
-        return out.toByteArray()
+        val bytes = out.toByteArray()
+        return if (bytes.size.toLong() == total) bytes else null
     }
 
     private companion object {
