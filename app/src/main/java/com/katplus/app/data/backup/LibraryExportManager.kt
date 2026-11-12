@@ -6,7 +6,7 @@ import androidx.room.withTransaction
 import com.katplus.app.data.local.AppDatabase
 import com.katplus.app.data.storage.ExternalStorageManager
 import com.katplus.app.data.storage.StorageMigration
-import com.katplus.app.utils.AppLogger
+import com.katplus.app.data.log.AppLogger
 import com.vkontakte.music.BuildConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
