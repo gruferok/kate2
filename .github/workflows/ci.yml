@@ -132,10 +132,11 @@ jobs:
             echo '```'
             JSON=$(find app/schemas schemas -name '*.json' 2>/dev/null | sort | head -1)
             if [ -n "$JSON" ]; then
-              echo "Room schema export — commit this as \`$JSON\`:"
-              echo '```json'
-              cat "$JSON"
-              echo '```'
+            echo "Room schema export — commit this as \`$JSON\`:"
+            echo '```json'
+            cat "$JSON"
+            echo
+            echo '```'
             else
               echo "**No schema JSON found** — see the listings above."
             fi
@@ -168,7 +169,7 @@ jobs:
           done
           if [ -n "$(git ls-files "$SCHEMA_DIR")" ]; then
             git add -A -- "$SCHEMA_DIR"
-            git diff --cached --exit-code -- "$SCHEMA_DIR" \
+            git diff --cached --exit-code -- "$SCHEMA_DIR" | tee /tmp/schema-diff.log \
               || { echo "::error::K-30: committed app/schemas does not match the Room codegen output (byte diff above)"; exit 1; }
             echo "::notice::K-30: committed schema matches the Room output byte for byte"
           else
@@ -216,7 +217,7 @@ jobs:
           retention-days: 14
 
       - name: Assemble release APK (K-41)
-        run: ./gradlew :app:assembleRelease --stacktrace
+        run: ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee /tmp/assemble-release.log
 
       # Test plan #14: verify the release APK and report its size. Checks:
       #   K-41 debuggable=false  ·  K-03 no katplus-auth in the manifest
@@ -251,6 +252,35 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      # If anything above failed, push the Gradle log tail into a PR comment —
+      # the log viewer is the only way to see runner output that is not an
+      # annotation. Upserted by marker like the schema harvest comment.
+      - name: Failure log tail (PR comment)
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e -u
+          {
+            echo "<!-- build-log-tail -->"
+            echo "## Build failure log tail"
+            echo '```'
+            tail -120 /tmp/assemble-release.log 2>/dev/null
+            tail -60 /tmp/assemble-debug.log 2>/dev/null
+            cat /tmp/schema-diff.log 2>/dev/null
+            echo '```'
+          } > /tmp/tail-comment.md
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/issues/${{ github.event.pull_request.number }}/comments"
+          AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
+          BODY=$(awk 'BEGIN{printf "{\"body\":\""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); printf "%s\\n", $0} END{printf "\"}"}' /tmp/tail-comment.md)
+          ID=$(curl -sS -H "$AUTH" -H "Accept: application/vnd.github+json" "$API?per_page=100" \
+            | awk '/"id":/ {id=$2; gsub(/,/,"",id)} /build-log-tail/ {print id; exit}')
+          if [ -n "$ID" ]; then
+            curl -sS -X PATCH -H "$AUTH" -H "Accept: application/vnd.github+json" "$API/$ID" -d "$BODY" > /dev/null
+          else
+            curl -sS -X POST -H "$AUTH" -H "Accept: application/vnd.github+json" "$API" -d "$BODY" > /dev/null
+          fi
 
       - name: Stop Gradle daemons
         if: always()

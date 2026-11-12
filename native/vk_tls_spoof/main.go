@@ -85,16 +85,15 @@ func performRequest(urlStr, method, headersJson, body string) (string, error) {
 			if err != nil {
 				return nil, err
 			}
-			uconn := utls.UClient{
-				Config: &tls.Config{ServerName: u.Hostname()},
-				Conn:   conn,
-			}
-			err = uconn.Hello(utls.HelloChrome_120)
+			// utls.UClient is a constructor in current utls (v1.x), not a
+			// struct literal — the old composite form predates it.
+			uconn := utls.UClient(conn, &tls.Config{ServerName: u.Hostname()}, utls.HelloChrome_120)
+			err = uconn.Handshake()
 			if err != nil {
 				conn.Close()
 				return nil, err
 			}
-			return &uconn, nil
+			return uconn, nil
 		},
 	}
 
