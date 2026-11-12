@@ -217,7 +217,10 @@ jobs:
           retention-days: 14
 
       - name: Assemble release APK (K-41)
-        run: ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee /tmp/assemble-release.log
+        run: |
+          ./gradlew :app:assembleRelease :app:packageRelease --stacktrace 2>&1 | tee /tmp/assemble-release.log
+          echo "::notice::release tasks: $(grep -E '^> Task .*(package|assemble)|BUILD' /tmp/assemble-release.log | tr '\n' ' | ')"
+          echo "::notice::release apk files: $(find app/build/outputs/apk -type f | tr '\n' ' ')"
 
       # Test plan #14: verify the release APK and report its size. Checks:
       #   K-41 debuggable=false  ·  K-03 no katplus-auth in the manifest
