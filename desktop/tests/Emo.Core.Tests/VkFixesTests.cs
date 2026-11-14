@@ -133,7 +133,7 @@ public class VkFixesTests
             return FakeHandler.Json(RefreshOk);
         });
         var refresher = new VkTokenRefresher(new HttpClient(handler), session, Device, NullLog.Instance);
-        Assert.False(await refresher.RefreshAsync(default));
+        Assert.Equal(RefreshResult.AuthRejected, await refresher.RefreshAsync(default));
         Assert.False(session.Current.HasToken);
         Assert.Null(session.Current.ExchangeToken);
         // No GCM fallback for a session that's gone.
@@ -151,21 +151,21 @@ public class VkFixesTests
             return FakeHandler.Json(RefreshOk);
         });
         var refresher = new VkTokenRefresher(new HttpClient(handler), session, Device, NullLog.Instance);
-        // True: callers should simply retry with the new login's token.
-        Assert.True(await refresher.RefreshAsync(default));
+        // Success: callers should simply retry with the new login's token.
+        Assert.Equal(RefreshResult.Success, await refresher.RefreshAsync(default));
         Assert.Equal(("other", "exOther", "9"), (session.Current.AccessToken, session.Current.ExchangeToken, session.Current.UserId));
     }
 
     // ── 4. One failed refresh per dead token ────────────────────────────────
 
-    private sealed class CountingRefresher(ISessionStore session, bool succeed) : ITokenRefresher
+    private sealed class CountingRefresher(ISessionStore session, RefreshResult outcome) : ITokenRefresher
     {
         public int Calls;
-        public Task<bool> RefreshAsync(CancellationToken ct)
+        public Task<RefreshResult> RefreshAsync(CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
-            if (succeed) session.Update(s => s.AccessToken = "fresh");
-            return Task.FromResult(succeed);
+            if (outcome == RefreshResult.Success) session.Update(s => s.AccessToken = "fresh");
+            return Task.FromResult(outcome);
         }
     }
 
@@ -175,7 +175,7 @@ public class VkFixesTests
         var (api, _, session) = MakeApi((_, form) => form["access_token"] == "fresh"
             ? FakeHandler.Json("{\"response\":1}")
             : FakeHandler.Json("{\"error\":{\"error_code\":5,\"error_msg\":\"x\"}}"));
-        var refresher = new CountingRefresher(session, succeed: false);
+        var refresher = new CountingRefresher(session, RefreshResult.AuthRejected);
         api.Refresher = refresher;
         await Assert.ThrowsAsync<VkAuthRequiredException>(() => api.CallAsync("users.get", new Dictionary<string, string>()));
         await Assert.ThrowsAsync<VkAuthRequiredException>(() => api.CallAsync("audio.get", new Dictionary<string, string>()));

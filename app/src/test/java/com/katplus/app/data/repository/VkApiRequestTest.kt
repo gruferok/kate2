@@ -113,4 +113,26 @@ class VkApiRequestTest {
             VkApiRequest.signParams("m", b, secret)
         )
     }
+
+    @Test
+    fun formParams_travelsInTheSignedSortedOrder() {
+        // The FormBody must carry the keys in the SAME sorted order signParams
+        // computed sig over — the body travels exactly as signed.
+        val pairs = VkApiRequest.formParams(
+            method = "audio.get",
+            params = mapOf("count" to "2", "owner_id" to "-1", "offset" to "0"),
+            token = "t",
+            apiVersion = "5.131",
+            deviceId = "d",
+            clientId = "2274003",
+            clientSecret = secret
+        )
+        val keys = pairs.map { it.first }
+        assertEquals(keys.sorted(), keys)
+        // Caller-supplied keys and the envelope alike all sit in one sorted run.
+        assertEquals(
+            listOf("access_token", "client_id", "count", "device_id", "https", "lang", "offset", "owner_id", "sig", "v"),
+            keys
+        )
+    }
 }

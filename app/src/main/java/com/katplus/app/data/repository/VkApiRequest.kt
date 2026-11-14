@@ -50,7 +50,13 @@ object VkApiRequest {
      * Full parameter list for the POST body: the caller's params plus the
      * standard envelope (token, api version, lang, https, device_id,
      * client_id) plus `sig` computed over everything except `sig` itself.
-     * Returned as ordered pairs ready for `FormBody.Builder.add(k, v)`.
+     *
+     * Returned as ordered pairs ready for `FormBody.Builder.add(k, v)`, in the
+     * SAME sorted key order the signature was computed over ([signParams]).
+     * The wire order does not change the signed bytes (VK re-derives `sig`
+     * from sorted decoded parameters), but keeping body order == signed order
+     * removes any ambiguity about what was signed — and matches the desktop
+     * client, which sends its form sorted too.
      */
     fun formParams(
         method: String,
@@ -72,6 +78,7 @@ object VkApiRequest {
         // sig is computed BEFORE it joins the map, exactly like the old code
         // (`mutableParams["sig"] = signParams(method, mutableParams)`).
         all["sig"] = signParams(method, all, clientSecret)
-        return all.entries.map { it.key to it.value }
+        // Sorted output: same key order as the signed string.
+        return all.toSortedMap().entries.map { it.key to it.value }
     }
 }
