@@ -19,6 +19,8 @@ import com.katplus.app.data.local.entity.TrackEntity
 import com.katplus.app.data.remote.NativeVkClient
 import com.katplus.app.data.remote.model.Friend
 import com.katplus.app.data.remote.model.TrackObject
+import com.katplus.app.data.session.RefreshOutcome
+import com.katplus.app.data.session.SilentRefreshCoordinator
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.inject.Inject
@@ -64,6 +66,65 @@ class MusicRepositoryImpl @Inject constructor(
     private val VK_OFFICIAL_CLIENT_ID = "2274003"
     private val VK_OFFICIAL_CLIENT_SECRET = "hHbZxrka2uZ6jB1inYsH"
 
+    // Hotfix: single-flight silent refresh with verdict memory. When parallel
+    // startup requests all die with code 5 on the same stale access token,
+    // exactly one refresh round runs; the rest reuse the rotated token. Only a
+    // FATAL auth rejection is allowed to end the session ("user must re-auth");
+    // a network timeout mid-refresh keeps the user logged in (see
+    // [SilentRefreshCoordinator] / [RefreshOutcome]).
+    private val refreshCoordinator = SilentRefreshCoordinator(
+        currentToken = { userSession.getToken() },
+        doRefresh = { usedToken -> silentRefresh(usedToken) }
+    )
+
+    /**
+     * One full refresh chain: `auth.refreshTokens`/`auth.refreshToken` inside
+     * [VkAuthRefreshClient], then the optional root fallback. Classifies the
+     * combined failure so the coordinator can tell a dead session from a dead
+     * network.
+     */
+    private suspend fun silentRefresh(usedToken: String): com.katplus.app.data.session.RefreshOutcome {
+        val errors = mutableListOf<Throwable?>()
+        // PRIMARY path inside `authRefreshClient.refresh()`:
+        //   0. If the session already holds a different token than the one
+        //      that failed, a concurrent refresh won — reuse it, no network.
+        //   1. auth.refreshTokens (plural) with stored exchange_token — VK
+        //      official app's flow, no Google services needed.
+        //   2. Falls back to auth.refreshToken (singular) + FCM receipt
+        //      if the exchange_token is missing or has been rejected.
+        var refreshed: com.katplus.app.data.session.TokenSnapshot? = null
+        val currentToken = userSession.getToken()
+        if (!currentToken.isNullOrBlank()) {
+            val result = authRefreshClient.refresh(usedToken)
+            refreshed = result.getOrNull()
+            errors.add(result.exceptionOrNull())
+        } else {
+            errors.add(null)
+        }
+        // FALLBACK: root-only paths that read VK app's prefs. Skipped
+        // entirely when the user disables root fallback in settings — in
+        // that case a dead token means manual re-auth is needed.
+        if (refreshed == null && appSettings.useRootFallback.value) {
+            appLogger.w(TAG, "in-app refresh paths failed, trying VK prefs (root)")
+            val previousCreatedMs = userSession.getTokenCreatedAt()
+            val first = tokenRefresher.refreshFromOfficialApp(forceVkLaunch = false)
+            errors.add(first.exceptionOrNull())
+            refreshed = first.getOrNull()
+            // FALLBACK 2: bring VK to foreground to nudge it into refreshing.
+            if (refreshed == null || refreshed.createdMs <= previousCreatedMs) {
+                val second = tokenRefresher.refreshFromOfficialApp(forceVkLaunch = true)
+                errors.add(second.exceptionOrNull())
+                val snap = second.getOrNull()
+                if (snap != null) refreshed = snap
+            }
+        }
+        return if (refreshed != null) {
+            com.katplus.app.data.session.RefreshOutcome.Success
+        } else {
+            com.katplus.app.data.session.classifyRefreshFailures(errors)
+        }
+    }
+
     // K-04: request assembly and the VK `sig` live in [VkApiRequest] —
     // pure Kotlin, unit-tested (VkApiRequestTest). The signature formula is
     // unchanged: md5("/method/<m>?<sorted raw k=v><secret>"), same bytes the
@@ -90,45 +151,36 @@ class MusicRepositoryImpl @Inject constructor(
                 return null
             }
             appLogger.w(TAG, "Token invalid for $method, attempting silent refresh")
-            val currentToken = userSession.getToken()
-            // PRIMARY path inside `authRefreshClient.refresh()`:
-            //   0. If the session already holds a different token than the one
-            //      that failed, a concurrent refresh won — reuse it, no network.
-            //   1. auth.refreshTokens (plural) with stored exchange_token — VK
-            //      official app's flow, no Google services needed.
-            //   2. Falls back to auth.refreshToken (singular) + FCM receipt
-            //      if the exchange_token is missing or has been rejected.
-            var refreshed: com.katplus.app.data.session.TokenSnapshot? = null
-            if (!currentToken.isNullOrBlank()) {
-                refreshed = authRefreshClient.refresh(usedToken.orEmpty()).getOrNull()
-            }
-            // FALLBACK: root-only paths that read VK app's prefs. Skipped
-            // entirely when the user disables root fallback in settings — in
-            // that case a dead token means manual re-auth is needed.
-            if (refreshed == null && appSettings.useRootFallback.value) {
-                appLogger.w(TAG, "in-app refresh paths failed, trying VK prefs (root)")
-                val previousCreatedMs = userSession.getTokenCreatedAt()
-                refreshed = tokenRefresher.refreshFromOfficialApp(forceVkLaunch = false).getOrNull()
-                // FALLBACK 2: bring VK to foreground to nudge it into refreshing.
-                if (refreshed == null || refreshed.createdMs <= previousCreatedMs) {
-                    refreshed = tokenRefresher.refreshFromOfficialApp(forceVkLaunch = true).getOrNull()
+            when (val outcome = refreshCoordinator.refreshOnce(usedToken.orEmpty())) {
+                is com.katplus.app.data.session.RefreshOutcome.Success -> {
+                    appLogger.i(TAG, "Token refresh ok (path resolved by VkAuthRefreshClient)")
+                    try {
+                        doNativeRequestWithRetry(method, params, overrideToken = null)
+                    } catch (e2: VkApiError) {
+                        appLogger.e(TAG, "VK API $method failed after refresh", e2)
+                        null
+                    } catch (e2: kotlinx.coroutines.CancellationException) {
+                        throw e2
+                    } catch (e2: Exception) {
+                        appLogger.e(TAG, "VK API $method I/O failure after refresh", e2)
+                        null
+                    }
                 }
-            }
-            if (refreshed == null) {
-                appLogger.e(TAG, "Token refresh failed; user must re-auth")
-                return null
-            }
-            appLogger.i(TAG, "Token refresh ok (path resolved by VkAuthRefreshClient)")
-            try {
-                doNativeRequestWithRetry(method, params, overrideToken = null)
-            } catch (e2: VkApiError) {
-                appLogger.e(TAG, "VK API $method failed after refresh", e2)
-                null
-            } catch (e2: kotlinx.coroutines.CancellationException) {
-                throw e2
-            } catch (e2: Exception) {
-                appLogger.e(TAG, "VK API $method I/O failure after refresh", e2)
-                null
+                is com.katplus.app.data.session.RefreshOutcome.Transient -> {
+                    // Network trouble mid-refresh: the session is still alive.
+                    // Fail THIS request quietly — the user must NOT be sent to
+                    // the login screen over a timeout.
+                    appLogger.w(
+                        TAG,
+                        "Token refresh hit a network failure for $method; keeping session",
+                        outcome.cause
+                    )
+                    null
+                }
+                is com.katplus.app.data.session.RefreshOutcome.AuthRejected -> {
+                    appLogger.e(TAG, "Token refresh failed; user must re-auth (${outcome.reason})")
+                    null
+                }
             }
         } catch (e: VkApiError) {
             appLogger.e(TAG, "VK API $method failed", e)
@@ -160,24 +212,25 @@ class MusicRepositoryImpl @Inject constructor(
             doNativeRequestWithRetry(method, params, overrideToken = null)
         } catch (e: VkApiError.TokenInvalid) {
             appLogger.w(TAG, "Token invalid for $method, attempting silent refresh")
-            val currentToken = userSession.getToken()
-            var refreshed: com.katplus.app.data.session.TokenSnapshot? = null
-            if (!currentToken.isNullOrBlank()) {
-                refreshed = authRefreshClient.refresh(usedToken.orEmpty()).getOrNull()
-            }
-            if (refreshed == null && appSettings.useRootFallback.value) {
-                refreshed = tokenRefresher.refreshFromOfficialApp(forceVkLaunch = false).getOrNull()
-                if (refreshed == null) {
-                    refreshed = tokenRefresher.refreshFromOfficialApp(forceVkLaunch = true).getOrNull()
+            when (val outcome = refreshCoordinator.refreshOnce(usedToken.orEmpty())) {
+                is com.katplus.app.data.session.RefreshOutcome.Success -> {
+                    appLogger.i(TAG, "Token refresh ok ($method retry)")
+                    // Let VkApiError.Other propagate from the retry attempt
+                    doNativeRequestWithRetry(method, params, overrideToken = null)
+                }
+                is com.katplus.app.data.session.RefreshOutcome.Transient -> {
+                    appLogger.w(
+                        TAG,
+                        "Token refresh hit a network failure for $method; keeping session",
+                        outcome.cause
+                    )
+                    null
+                }
+                is com.katplus.app.data.session.RefreshOutcome.AuthRejected -> {
+                    appLogger.e(TAG, "Token refresh failed; user must re-auth (${outcome.reason})")
+                    null
                 }
             }
-            if (refreshed == null) {
-                appLogger.e(TAG, "Token refresh failed; user must re-auth")
-                return null
-            }
-            appLogger.i(TAG, "Token refresh ok ($method retry)")
-            // Let VkApiError.Other propagate from the retry attempt
-            doNativeRequestWithRetry(method, params, overrideToken = null)
         }
         // VkApiError.Other propagates to caller; I/O exceptions propagate too.
     }

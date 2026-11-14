@@ -58,42 +58,68 @@ public sealed class VkTokenRefresher : ITokenRefresher
         _log = log;
     }
 
-    public async Task<bool> RefreshAsync(CancellationToken ct)
+    /// <summary>Per-path verdict, aggregated into <see cref="RefreshResult"/> by <see cref="RefreshAsync"/>.</summary>
+    private enum PathResult
+    {
+        /// <summary>New token stored.</summary>
+        Ok,
+        /// <summary>VK (or the window rules) explicitly refused.</summary>
+        VkRejected,
+        /// <summary>Transport trouble: no authoritative answer from VK/Google.</summary>
+        NetworkFailed
+    }
+
+    public async Task<RefreshResult> RefreshAsync(CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            // Any transport failure in the chain outranks refusals: without a
+            // full network answer the session is NOT provably dead, so the
+            // caller must keep the user logged in and retry later.
+            var sawNetwork = false;
+
             var s = _session.Current;
             if (!string.IsNullOrEmpty(s.ExchangeToken))
             {
-                if (await RefreshViaExchangeAsync(s.ExchangeToken, s.AccessToken, ct).ConfigureAwait(false)) return true;
+                var viaExchange = await RefreshViaExchangeAsync(s.ExchangeToken, s.AccessToken, ct).ConfigureAwait(false);
+                if (viaExchange == PathResult.Ok) return RefreshResult.Success;
+                if (viaExchange == PathResult.NetworkFailed) sawNetwork = true;
                 // Logout or a new login landed mid-request: don't run Google
                 // checkins for (and write receipts into) a session that's gone.
-                if (Superseded(s.AccessToken)) return _session.Current.HasToken;
+                if (Superseded(s.AccessToken))
+                    return _session.Current.HasToken ? RefreshResult.Success : RefreshResult.AuthRejected;
                 _log.W(Tag, "auth.refreshTokens failed, falling back to GCM receipt");
             }
 
-            if (string.IsNullOrEmpty(s.AccessToken)) return false;
+            if (string.IsNullOrEmpty(s.AccessToken)) return RefreshResult.AuthRejected;
 
             // Pre-flight: past the window VK rejects auth.refreshToken anyway,
-            // so don't burn a Google checkin round-trip.
+            // so don't burn a Google checkin round-trip. Deterministic refusal.
             if (s.TokenCreatedAtMs > 0)
             {
                 var age = TimeSpan.FromMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - s.TokenCreatedAtMs);
                 if (age > TokenRefreshWindow)
                 {
                     _log.W(Tag, $"token age {(int)age.TotalMinutes}m exceeds refresh window — skipping receipt refresh");
-                    return false;
+                    return sawNetwork ? RefreshResult.TransientFailure : RefreshResult.AuthRejected;
                 }
             }
 
-            if (await RefreshViaReceiptAsync(s.AccessToken, forceFreshReceipt: false, ct).ConfigureAwait(false)) return true;
-            if (Superseded(s.AccessToken)) return _session.Current.HasToken;
+            var first = await RefreshViaReceiptAsync(s.AccessToken, forceFreshReceipt: false, ct).ConfigureAwait(false);
+            if (first == PathResult.Ok) return RefreshResult.Success;
+            if (first == PathResult.NetworkFailed) sawNetwork = true;
+            if (Superseded(s.AccessToken))
+                return _session.Current.HasToken ? RefreshResult.Success : RefreshResult.AuthRejected;
             // Most common failure: a receipt Google invalidated server-side.
             _log.W(Tag, "first receipt refresh failed; reissuing receipt");
             ClearReceipt();
-            if (await RefreshViaReceiptAsync(s.AccessToken, forceFreshReceipt: true, ct).ConfigureAwait(false)) return true;
-            return Superseded(s.AccessToken) && _session.Current.HasToken;
+            var second = await RefreshViaReceiptAsync(s.AccessToken, forceFreshReceipt: true, ct).ConfigureAwait(false);
+            if (second == PathResult.Ok) return RefreshResult.Success;
+            if (second == PathResult.NetworkFailed) sawNetwork = true;
+            if (Superseded(s.AccessToken) && _session.Current.HasToken) return RefreshResult.Success;
+
+            return sawNetwork ? RefreshResult.TransientFailure : RefreshResult.AuthRejected;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -102,7 +128,9 @@ public sealed class VkTokenRefresher : ITokenRefresher
         catch (Exception e)
         {
             _log.E(Tag, $"refresh failed: {e.GetType().Name}");
-            return false;
+            // An exception at this level is transport-level almost by
+            // definition; never a proof that the session is dead.
+            return RefreshResult.TransientFailure;
         }
         finally
         {
@@ -136,7 +164,7 @@ public sealed class VkTokenRefresher : ITokenRefresher
         return applied;
     }
 
-    private async Task<bool> RefreshViaExchangeAsync(string exchangeToken, string? tokenUsed, CancellationToken ct)
+    private async Task<PathResult> RefreshViaExchangeAsync(string exchangeToken, string? tokenUsed, CancellationToken ct)
     {
         var p = new Dictionary<string, string>
         {
@@ -161,21 +189,23 @@ public sealed class VkTokenRefresher : ITokenRefresher
         try
         {
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if ((int)resp.StatusCode >= 500 || (int)resp.StatusCode == 408 || (int)resp.StatusCode == 429)
+                return PathResult.NetworkFailed;
             var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(body)) return false;
+            if (string.IsNullOrWhiteSpace(body)) return PathResult.NetworkFailed;
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             if (root.TryGetProperty("error", out var err))
             {
                 var code = err.TryGetProperty("error_code", out var c) ? c.ToString() : "?";
                 _log.W(Tag, $"auth.refreshTokens error code={code}");
-                return false;
+                return PathResult.VkRejected;
             }
             // { "response": { "success": [{ "user_id", "access_token", "exchange_token" }], "errors": [] } }
             if (!root.TryGetProperty("response", out var r) ||
                 !r.TryGetProperty("success", out var success) ||
                 success.ValueKind != JsonValueKind.Array || success.GetArrayLength() == 0)
-                return false;
+                return PathResult.VkRejected;
             var first = success[0];
             var access = first.TryGetProperty("access_token", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
             var exchange = first.TryGetProperty("exchange_token", out var x) && x.ValueKind == JsonValueKind.String ? x.GetString() : null;
@@ -183,7 +213,7 @@ public sealed class VkTokenRefresher : ITokenRefresher
             if (string.IsNullOrEmpty(access))
             {
                 _log.W(Tag, "auth.refreshTokens: no access_token in response");
-                return false;
+                return PathResult.VkRejected;
             }
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (!TryStoreRefreshed(tokenUsed, s =>
@@ -191,11 +221,11 @@ public sealed class VkTokenRefresher : ITokenRefresher
                     s.AccessToken = access;
                     if (userId > 0) s.UserId = userId.ToString();
                     s.TokenCreatedAtMs = now;
-                    if (!string.IsNullOrEmpty(exchange)) s.ExchangeToken = exchange;
+                    if (!string.IsNullOrWhiteSpace(exchange)) s.ExchangeToken = exchange;
                 }))
-                return false;
+                return PathResult.VkRejected; // store discarded (superseded) — caller re-reads the session
             _log.I(Tag, $"auth.refreshTokens ok rotatedExchange={exchange != null}");
-            return true;
+            return PathResult.Ok;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -204,14 +234,16 @@ public sealed class VkTokenRefresher : ITokenRefresher
         catch (Exception e)
         {
             _log.W(Tag, $"auth.refreshTokens network failure {e.GetType().Name}");
-            return false;
+            return PathResult.NetworkFailed;
         }
     }
 
-    private async Task<bool> RefreshViaReceiptAsync(string oldToken, bool forceFreshReceipt, CancellationToken ct)
+    private async Task<PathResult> RefreshViaReceiptAsync(string oldToken, bool forceFreshReceipt, CancellationToken ct)
     {
         var receipt = await EnsureReceiptAsync(forceFreshReceipt, ct).ConfigureAwait(false);
-        if (receipt == null) return false;
+        // No receipt = the Google checkin/register3 dance failed — transport,
+        // not an authorization verdict.
+        if (receipt == null) return PathResult.NetworkFailed;
 
         // POST, not GET: keeps the token out of the URL line.
         var form = new FormUrlEncodedContent(new Dictionary<string, string>
@@ -225,27 +257,29 @@ public sealed class VkTokenRefresher : ITokenRefresher
         try
         {
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if ((int)resp.StatusCode >= 500 || (int)resp.StatusCode == 408 || (int)resp.StatusCode == 429)
+                return PathResult.NetworkFailed;
             var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(body)) return false;
+            if (string.IsNullOrWhiteSpace(body)) return PathResult.NetworkFailed;
             using var doc = JsonDocument.Parse(body);
             if (doc.RootElement.TryGetProperty("error", out var err))
             {
                 var code = err.TryGetProperty("error_code", out var c) ? c.ToString() : "?";
                 _log.W(Tag, $"auth.refreshToken error code={code}");
-                return false;
+                return PathResult.VkRejected;
             }
             var token = doc.RootElement.TryGetProperty("response", out var r) && r.TryGetProperty("token", out var t) &&
                         t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-            if (string.IsNullOrEmpty(token) || token == oldToken) return false;
+            if (string.IsNullOrEmpty(token) || token == oldToken) return PathResult.VkRejected;
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (!TryStoreRefreshed(oldToken, s =>
                 {
                     s.AccessToken = token;
                     s.TokenCreatedAtMs = now;
                 }))
-                return false;
+                return PathResult.VkRejected; // store discarded (superseded) — caller re-reads the session
             _log.I(Tag, $"receipt refresh ok (forceFreshReceipt={forceFreshReceipt})");
-            return true;
+            return PathResult.Ok;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -254,7 +288,7 @@ public sealed class VkTokenRefresher : ITokenRefresher
         catch (Exception e)
         {
             _log.W(Tag, $"auth.refreshToken network failure {e.GetType().Name}");
-            return false;
+            return PathResult.NetworkFailed;
         }
     }
 

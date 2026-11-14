@@ -149,16 +149,17 @@ public sealed class VkAuthClient
                 // of the legacy FCM-receipt dance.
                 var exchange = Str(root, "exchange_token") ?? Str(root, "webview_refresh_token");
                 var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                // A login starts a NEW session, so every field is replaced — even
-                // with null. Keeping the previous account's exchange token or GCM
-                // receipt when VK omits exchange_token would make the next silent
-                // refresh hand back a token for that OLD account.
+                // Only reuse a rotator when both account IDs are known and equal.
+                // An unknown ID must not allow another account's token to survive.
                 _session.Update(s =>
                 {
+                    var sameAccount = userId > 0 && s.UserId == userId.ToString();
+                    var resolvedExchange = !string.IsNullOrWhiteSpace(exchange)
+                        ? exchange : sameAccount ? s.ExchangeToken : null;
                     s.AccessToken = token;
                     s.UserId = userId.ToString();
                     s.TokenCreatedAtMs = now;
-                    s.ExchangeToken = exchange;
+                    s.ExchangeToken = resolvedExchange;
                     s.GcmAid = null;
                     s.GcmSecurityToken = null;
                     s.GcmReceipt = null;

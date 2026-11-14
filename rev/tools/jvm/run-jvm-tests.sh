@@ -4,18 +4,15 @@
 # Why: the sandbox cannot reach services.gradle.org / dl.google.com / repo1.maven.org,
 # so `./gradlew :app:testDebugUnitTest` cannot run here at all (Gradle itself, the
 # Android SDK/NDK, AndroidX, Hilt, coroutines and gson all live behind those hosts).
-# What CAN be done locally is the part of the codebase with no Android dependency:
-# the production files with no Android dependency plus the test classes that only
-# touch them (counts are printed at compile time).
+# The harness compiles selected production sources, including the real
+# VkAuthRefreshClient. Android, OkHttp, session storage, Gson and JUnit are
+# test doubles here, not a substitute for the Android/Gradle integration suite.
+# The refresh tests exercise the real client's transport-error branches.
 #
-# Everything compiled here is the repository's own source, unmodified. Two small
-# pieces are provided by this harness and are described in rev/report/1_V15.md:
-#   * org.junit.*          — a 2-file stand-in for JUnit 4 (Test annotation, Assert)
-#   * com.google.gson.*    — a compatible implementation of the gson API surface used
-#   * android.os.SystemClock / android.net.Uri — signature-only stubs
-#
-# Usage: rev/tools/jvm/run-jvm-tests.sh [--keep]
-# Env:   KOTLINC_DIR (default $HOME/.cache/tc/kt/package), JAVA_HOME optional
+# Usage: JAVA_HOME=<JDK/JRE> KOTLINC_DIR=<compiler> ./rev/tools/jvm/run-jvm-tests.sh
+# The Gson self-test needs a Kotlin distribution containing the shaded Gson
+# tokenizer (verified with kotlin-compiler 2.4.21 from npm). An alternate jar
+# containing those classes can be specified via GSON_ORACLE_JAR.
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
@@ -57,6 +54,10 @@ PROD=(
     app/src/main/java/com/katplus/app/data/repository/VkApiRequest.kt
     app/src/main/java/com/katplus/app/data/repository/VkCatalogParser.kt
     app/src/main/java/com/katplus/app/data/repository/VkRetryPolicy.kt
+    app/src/main/java/com/katplus/app/data/session/VkAuthRefreshClient.kt
+    app/src/main/java/com/katplus/app/data/session/RefreshHttpStatus.kt
+    app/src/main/java/com/katplus/app/data/session/SessionTokens.kt
+    app/src/main/java/com/katplus/app/data/session/SilentRefreshCoordinator.kt
     app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt
     app/src/main/java/com/katplus/app/data/storage/Mp3Encoder.kt
     app/src/main/java/com/katplus/app/service/MediaCommandBus.kt
@@ -80,6 +81,9 @@ TESTS=(
     app/src/test/java/com/katplus/app/data/repository/VkApiRequestTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkCatalogParserTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkRetryPolicyTest.kt
+    rev/tools/jvm/VkAuthRefreshClientHarnessTest.kt
+    app/src/test/java/com/katplus/app/data/session/SessionTokensTest.kt
+    app/src/test/java/com/katplus/app/data/session/SilentRefreshCoordinatorTest.kt
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
     app/src/test/java/com/katplus/app/ui/music/RepeatMirrorTest.kt
@@ -98,6 +102,9 @@ TEST_CLASSES=(
     com.katplus.app.data.repository.VkApiRequestTest
     com.katplus.app.data.repository.VkCatalogParserTest
     com.katplus.app.data.repository.VkRetryPolicyTest
+    com.katplus.app.data.session.VkAuthRefreshClientHarnessTest
+    com.katplus.app.data.session.SessionTokensTest
+    com.katplus.app.data.session.SilentRefreshCoordinatorTest
     com.katplus.app.data.storage.LibraryLayoutTest
     com.katplus.app.service.MediaCommandBusTest
     com.katplus.app.ui.music.RepeatMirrorTest
@@ -135,7 +142,7 @@ CP_COMPILE="$KTLIB:$CORO"
 echo | tee -a "$LOG"
 echo "== 2/4 compiling ${#PROD[@]} production files + ${#TESTS[@]} test classes" | tee -a "$LOG"
 rm -rf "$OUT"; mkdir -p "$OUT"
-SOURCES=("$HARNESS"/shim/org/junit/*.kt "$HARNESS"/compat/com/google/gson/*.kt
+SOURCES=("$HARNESS"/refresh-shim/*.kt "$HARNESS"/shim/org/junit/*.kt "$HARNESS"/compat/com/google/gson/*.kt
          "$HARNESS"/compat/com/google/gson/annotations/*.kt "$HARNESS"/compat/android/*.kt
          "$HARNESS/TestRunner.kt" "$HARNESS/GsonCompatSelfTest.kt" "${PROD[@]}" "${TESTS[@]}")
 if ! run "$LOG" "$KOTLINC" -nowarn -cp "$CP_COMPILE" -d "$OUT" "${SOURCES[@]}"; then
@@ -146,8 +153,26 @@ echo "  ok: $(find "$OUT" -name '*.class' | wc -l) classes" | tee -a "$LOG"
 
 echo | tee -a "$LOG"
 echo "== 3/4 gson compat vs gson's own tokenizer" | tee -a "$LOG"
-run "$LOG" "$JAVA" -cp "$OUT:$KTLIB:$CORO:$KOTLINC_DIR/lib/kotlin-main-kts.jar" GsonCompatSelfTestKt
-SELFTEST=${PIPESTATUS[0]}
+ORACLE=${GSON_ORACLE_JAR:-$KOTLINC_DIR/lib/kotlin-main-kts.jar}
+if ! python3 - "$ORACLE" <<'PYORACLE'
+import sys, zipfile
+try:
+    with zipfile.ZipFile(sys.argv[1]) as jar:
+        required = ('org/jetbrains/kotlin/com/google/gson/stream/JsonReader.class',
+                    'org/jetbrains/kotlin/com/google/gson/internal/Streams.class')
+        if not all(name in jar.namelist() for name in required):
+            raise ValueError('shaded Gson tokenizer missing')
+except (OSError, zipfile.BadZipFile, ValueError) as e:
+    print(f'Gson oracle unavailable in {sys.argv[1]}: {e}; use Kotlin 2.4.21 or set GSON_ORACLE_JAR', file=sys.stderr)
+    sys.exit(1)
+PYORACLE
+then
+    echo "Gson oracle check failed" | tee -a "$LOG"
+    SELFTEST=1
+else
+    run "$LOG" "$JAVA" -cp "$OUT:$KTLIB:$CORO:$ORACLE" GsonCompatSelfTestKt
+    SELFTEST=$?
+fi
 
 echo | tee -a "$LOG"
 echo "== 4/4 project unit tests" | tee -a "$LOG"
