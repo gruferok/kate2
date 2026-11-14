@@ -1,14 +1,14 @@
-JVM test harness — 2026-11-12T16:59:05Z
+JVM test harness — 2026-11-14T09:30:05Z
 kotlinc: info: kotlinc-jvm 2.4.21 (JRE 21.0.8+9-LTS)
 java   : openjdk version "21.0.8" 2025-07-15 LTS
-module : a5a6b06
+module : ec65248
 
 == 1/4 local dependencies
   coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
   provenance -> /home/user/kate2/rev/tools/jvm/libs/PROVENANCE.txt
 
-== 2/4 compiling 27 production files + 15 test classes
-  ok: 167 classes
+== 2/4 compiling 29 production files + 17 test classes
+  ok: 189 classes
 
 == 3/4 gson compat vs gson's own tokenizer
 gson compat self-test: checks=78 differences=0
@@ -63,6 +63,7 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  VkApiRequestTest.endpoint_hasNoQueryString
   PASS  VkApiRequestTest.formParams_callerSuppliedVersionWins
   PASS  VkApiRequestTest.formParams_signsBeforeSigJoins_andEverythingGoesToTheBody
+  PASS  VkApiRequestTest.formParams_travelsInTheSignedSortedOrder
   PASS  VkApiRequestTest.signParams_isOrderInsensitive
   PASS  VkApiRequestTest.signParams_matchesReferenceVector
   PASS  VkApiRequestTest.signParams_usesRawUnencodedValues
@@ -80,6 +81,16 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  VkRetryPolicyTest.read_methods_are_idempotent
   PASS  VkRetryPolicyTest.timeout_retries_reads_but_not_writes
   PASS  VkRetryPolicyTest.unknown_host_is_retried_even_for_mutations
+  PASS  SessionTokensTest.accountChange_dropsStoredRotator_evenWhenIncomingIsBlank
+  PASS  SessionTokensTest.accountChanged_detection
+  PASS  SessionTokensTest.blankIncoming_keepsStoredRotator
+  PASS  SessionTokensTest.nonBlankIncoming_wins
+  PASS  SessionTokensTest.nothingStored_staysNull
+  PASS  SilentRefreshCoordinatorTest.fatalRejection_failFastForSameToken_newTokenGetsItsOwnAttempt
+  PASS  SilentRefreshCoordinatorTest.parallelStartupRequests_singleFlightRefresh_keepsExchange_andStaysLoggedIn
+  PASS  SilentRefreshCoordinatorTest.rotatedExchange_isStored
+  PASS  SilentRefreshCoordinatorTest.rotatedWhileQueued_reusesWinnerWithoutSecondRefresh
+  PASS  SilentRefreshCoordinatorTest.transientFailure_isNotFatal_keepsSession_allowsRetryAfterWindow
   PASS  LibraryLayoutTest.fileName_builds_artist_dash_title_dot_ext
   PASS  LibraryLayoutTest.freeFileName_never_returns_a_taken_name
   PASS  LibraryLayoutTest.freeFileName_returns_clean_name_when_free
@@ -146,7 +157,7 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SyncCryptoTest.proofs_matchDocVector
   PASS  SyncCryptoTest.salt_isOrderedByIdButNoncesKeepRoleOrder
 
-passed=130 failed=0
+passed=141 failed=0
 RESULT: OK
 
 == summary

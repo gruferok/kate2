@@ -57,27 +57,27 @@ class UserSession @Inject constructor(
         createdAtMs: Long = System.currentTimeMillis(),
         exchangeToken: String? = null
     ) {
-        // K-05: an exchange token belongs to the account that issued it. When
-        // the incoming token is for a DIFFERENT account, the previously stored
-        // rotator must not survive: refresh would then rotate one account's
-        // session into another account's access token, and every request would
-        // be signed for the wrong user. `null` userId (unknown) is not treated
-        // as a change — the refresh path legitimately passes it through.
+        // K-05 / hotfix: the decision table lives in [SessionTokens] (pure,
+        // unit-tested). Summary: a blank incoming exchange token must never
+        // wipe the stored rotator — that demoted every later refresh to the
+        // FCM-receipt path and ended in "user must re-auth" with a session
+        // that was still alive. The rotator is dropped only by [clear] or
+        // when the incoming token belongs to a DIFFERENT userId.
         val storedUserId = prefs.getString("vk_user_id", null)
-        val accountChanged = !userId.isNullOrBlank() &&
-            !storedUserId.isNullOrBlank() &&
-            storedUserId != userId
+        val accountChanged = SessionTokens.isAccountChanged(storedUserId, userId)
+        val resolvedExchange = SessionTokens.resolveExchangeToken(
+            storedExchange = prefs.getString("vk_exchange_token", null),
+            incoming = exchangeToken,
+            accountChanged = accountChanged
+        )
 
         prefs.edit().apply {
             putString("vk_access_token", accessToken)
             putString("vk_user_id", userId)
             putLong("vk_token_created_at", createdAtMs)
-            // Only overwrite the exchange token when we have a fresh one —
-            // otherwise an `auth.refreshTokens` rotation that returns just an
-            // access_token would lose the long-lived rotator.
-            if (exchangeToken != null) {
-                putString("vk_exchange_token", exchangeToken)
-            } else if (accountChanged) {
+            if (resolvedExchange != null) {
+                putString("vk_exchange_token", resolvedExchange)
+            } else {
                 remove("vk_exchange_token")
             }
             apply()

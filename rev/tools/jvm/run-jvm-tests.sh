@@ -57,6 +57,8 @@ PROD=(
     app/src/main/java/com/katplus/app/data/repository/VkApiRequest.kt
     app/src/main/java/com/katplus/app/data/repository/VkCatalogParser.kt
     app/src/main/java/com/katplus/app/data/repository/VkRetryPolicy.kt
+    app/src/main/java/com/katplus/app/data/session/SessionTokens.kt
+    app/src/main/java/com/katplus/app/data/session/SilentRefreshCoordinator.kt
     app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt
     app/src/main/java/com/katplus/app/data/storage/Mp3Encoder.kt
     app/src/main/java/com/katplus/app/service/MediaCommandBus.kt
@@ -80,6 +82,8 @@ TESTS=(
     app/src/test/java/com/katplus/app/data/repository/VkApiRequestTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkCatalogParserTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkRetryPolicyTest.kt
+    app/src/test/java/com/katplus/app/data/session/SessionTokensTest.kt
+    app/src/test/java/com/katplus/app/data/session/SilentRefreshCoordinatorTest.kt
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
     app/src/test/java/com/katplus/app/ui/music/RepeatMirrorTest.kt
@@ -98,6 +102,8 @@ TEST_CLASSES=(
     com.katplus.app.data.repository.VkApiRequestTest
     com.katplus.app.data.repository.VkCatalogParserTest
     com.katplus.app.data.repository.VkRetryPolicyTest
+    com.katplus.app.data.session.SessionTokensTest
+    com.katplus.app.data.session.SilentRefreshCoordinatorTest
     com.katplus.app.data.storage.LibraryLayoutTest
     com.katplus.app.service.MediaCommandBusTest
     com.katplus.app.ui.music.RepeatMirrorTest

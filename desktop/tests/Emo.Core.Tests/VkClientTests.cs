@@ -9,14 +9,14 @@ public class VkApiClientTests
 {
     private static readonly DeviceProfile Device = new("abcdef0123456789|00000000000000000000000000000000", "VKAndroidApp/test");
 
-    private sealed class FakeRefresher(ISessionStore session, bool succeed) : ITokenRefresher
+    private sealed class FakeRefresher(ISessionStore session, RefreshResult outcome) : ITokenRefresher
     {
         public int Calls;
-        public Task<bool> RefreshAsync(CancellationToken ct)
+        public Task<RefreshResult> RefreshAsync(CancellationToken ct)
         {
             Calls++;
-            if (succeed) session.Update(s => s.AccessToken = "fresh");
-            return Task.FromResult(succeed);
+            if (outcome == RefreshResult.Success) session.Update(s => s.AccessToken = "fresh");
+            return Task.FromResult(outcome);
         }
     }
 
@@ -59,7 +59,7 @@ public class VkApiClientTests
                 ? FakeHandler.Json("{\"error\":{\"error_code\":5,\"error_msg\":\"User authorization failed\"}}")
                 : FakeHandler.Json("{\"response\":1}");
         });
-        var refresher = new FakeRefresher(session, succeed: true);
+        var refresher = new FakeRefresher(session, RefreshResult.Success);
         api.Refresher = refresher;
         var r = await api.CallAsync("audio.add", new Dictionary<string, string>());
         Assert.Equal(1, r.GetInt32());
@@ -71,7 +71,7 @@ public class VkApiClientTests
     public async Task Failed_refresh_raises_auth_required()
     {
         var (api, _, session) = Make((_, _) => FakeHandler.Json("{\"error\":{\"error_code\":5,\"error_msg\":\"x\"}}"));
-        api.Refresher = new FakeRefresher(session, succeed: false);
+        api.Refresher = new FakeRefresher(session, RefreshResult.AuthRejected);
         var raised = 0;
         api.AuthRequired += () => raised++;
         await Assert.ThrowsAsync<VkAuthRequiredException>(() => api.CallAsync("users.get", new Dictionary<string, string>()));
@@ -272,7 +272,7 @@ public class VkTokenRefresherTests
             return FakeHandler.Json("{\"response\":{\"success\":[{\"user_id\":5,\"access_token\":\"new\",\"exchange_token\":\"ex2\"}],\"errors\":[]}}");
         });
         var refresher = new VkTokenRefresher(new HttpClient(handler), session, new DeviceProfile("dev", "ua"), NullLog.Instance);
-        Assert.True(await refresher.RefreshAsync(default));
+        Assert.Equal(RefreshResult.Success, await refresher.RefreshAsync(default));
         Assert.Equal("new", session.Current.AccessToken);
         Assert.Equal("ex2", session.Current.ExchangeToken);
         Assert.Equal("ex1", form!["exchange_tokens"]);
@@ -291,7 +291,7 @@ public class VkTokenRefresherTests
         });
         var handler = new FakeHandler((_, _) => throw new InvalidOperationException("no network call expected"));
         var refresher = new VkTokenRefresher(new HttpClient(handler), session, new DeviceProfile("dev", "ua"), NullLog.Instance);
-        Assert.False(await refresher.RefreshAsync(default));
+        Assert.Equal(RefreshResult.AuthRejected, await refresher.RefreshAsync(default));
         Assert.Empty(handler.Requests);
     }
 }

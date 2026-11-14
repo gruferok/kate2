@@ -41,10 +41,24 @@ public sealed class VkHttpException : Exception
     public VkHttpException(HttpStatusCode status, string method) : base($"VK API {method} returned HTTP {(int)status}") => Status = status;
 }
 
+/// <summary>Outcome of one silent token refresh — see <see cref="ITokenRefresher.RefreshAsync"/>.</summary>
+public enum RefreshResult
+{
+    /// <summary>A fresh access token is installed in the session.</summary>
+    Success,
+    /// <summary>Timeout / DNS / IO: retry later; the session is still valid and must NOT be thrown to the login screen.</summary>
+    TransientFailure,
+    /// <summary>VK (or the refresh-window rules) refused: the user must log in again.</summary>
+    AuthRejected
+}
+
 public interface ITokenRefresher
 {
-    /// <summary>Swaps the dead token for a fresh one and stores it. False when no path worked.</summary>
-    Task<bool> RefreshAsync(CancellationToken ct);
+    /// <summary>
+    /// Swaps the dead token for a fresh one and stores it. Only
+    /// <see cref="RefreshResult.AuthRejected"/> means "the session is dead".
+    /// </summary>
+    Task<RefreshResult> RefreshAsync(CancellationToken ct);
 }
 
 /// <summary>
@@ -70,8 +84,15 @@ public sealed class VkApiClient
     // The token whose refresh last failed (guarded by _refreshGate). When a
     // token dies, every in-flight call gets error 5; without this each of them
     // would queue on the gate and rerun the whole doomed exchange + Google
-    // checkin chain in turn.
+    // checkin chain in turn. A FATAL rejection is remembered for good; a
+    // transient (network) failure only for [TransientRetryWindow] so a later
+    // request may try again — and never kicks the user to login meanwhile.
     private string? _lastFailedToken;
+    private RefreshResult _lastFailureKind;
+    private long _lastFailureAtMs;
+
+    /// <summary>How long a transient refresh failure blocks re-attempts for the same token.</summary>
+    internal TimeSpan TransientRetryWindow { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Writes VK applies on arrival. Replaying one whose ANSWER was lost
@@ -135,11 +156,20 @@ public sealed class VkApiClient
             {
                 refreshed = true;
                 _log.W(Tag, $"token invalid for {method}, attempting silent refresh");
-                if (!await RefreshOnceAsync(tokenUsed, ct).ConfigureAwait(false))
+                switch (await RefreshOnceAsync(tokenUsed, ct).ConfigureAwait(false))
                 {
-                    _log.E(Tag, "token refresh failed; user must re-auth");
-                    AuthRequired?.Invoke();
-                    throw new VkAuthRequiredException();
+                    case RefreshResult.Success:
+                        break; // loop: retry with the rotated token
+                    case RefreshResult.TransientFailure:
+                        // The refresh only failed on the network. The session
+                        // may still be fine — fail THIS call like a network
+                        // error; never route the user to the login screen.
+                        _log.W(Tag, "token refresh hit a network failure; keeping session");
+                        throw new IOException($"token refresh timed out or failed on the network for {method}");
+                    default:
+                        _log.E(Tag, "token refresh failed; user must re-auth");
+                        AuthRequired?.Invoke();
+                        throw new VkAuthRequiredException();
                 }
             }
             catch (VkTokenInvalidException)
@@ -185,22 +215,53 @@ public sealed class VkApiClient
         }
     }
 
-    private async Task<bool> RefreshOnceAsync(string? tokenUsed, CancellationToken ct)
+    private async Task<RefreshResult> RefreshOnceAsync(string? tokenUsed, CancellationToken ct)
     {
         var refresher = Refresher;
-        if (refresher == null) return false;
+        if (refresher == null) return RefreshResult.AuthRejected;
         await _refreshGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             // Several calls fail with error 5 at once when a token dies; only the
             // first needs to refresh — the rest just retry with the new token.
             var now = _session.Current.AccessToken;
-            if (!string.IsNullOrEmpty(now) && now != tokenUsed) return true;
-            // ...or, when that first refresh failed, fail fast with it.
-            if (!string.IsNullOrEmpty(tokenUsed) && tokenUsed == _lastFailedToken) return false;
-            var ok = await refresher.RefreshAsync(ct).ConfigureAwait(false);
-            _lastFailedToken = ok ? null : tokenUsed;
-            return ok;
+            if (!string.IsNullOrEmpty(now) && now != tokenUsed) return RefreshResult.Success;
+            // ...or, when that first refresh already failed, reuse its verdict
+            // instead of re-running the doomed exchange + Google checkin chain.
+            if (!string.IsNullOrEmpty(tokenUsed) && tokenUsed == _lastFailedToken)
+            {
+                var windowExpired = _lastFailureKind == RefreshResult.TransientFailure &&
+                    Environment.TickCount64 - _lastFailureAtMs >= TransientRetryWindow.TotalMilliseconds;
+                if (!windowExpired) return _lastFailureKind;
+            }
+            var outcome = RefreshResult.TransientFailure;
+            try
+            {
+                outcome = await refresher.RefreshAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                // A refresher that fell over mid-flight is a transport problem,
+                // never proof the session died — and its exception must not
+                // escape out of the error-5 recovery path.
+                _log.W(Tag, $"refresh threw {e.GetType().Name}; treating as transient");
+                outcome = RefreshResult.TransientFailure;
+            }
+            if (outcome == RefreshResult.Success)
+            {
+                _lastFailedToken = null;
+            }
+            else
+            {
+                _lastFailedToken = tokenUsed;
+                _lastFailureKind = outcome;
+                _lastFailureAtMs = Environment.TickCount64;
+            }
+            return outcome;
         }
         finally
         {
@@ -270,7 +331,13 @@ public sealed class VkApiClient
 
     private sealed class TransientHttpException(string message) : IOException(message);
 
-    internal Dictionary<string, string> BuildSignedParams(string method, IReadOnlyDictionary<string, string> p, string? token)
+    /// <summary>
+    /// Envelope + signature. Returned in the SAME sorted key order the sig was
+    /// computed over (ordinal, like <see cref="VkSigner.Sign"/>), so the form
+    /// body travels exactly as signed — mirroring the Kotlin
+    /// `VkApiRequest.formParams` output order.
+    /// </summary>
+    internal SortedDictionary<string, string> BuildSignedParams(string method, IReadOnlyDictionary<string, string> p, string? token)
     {
         var all = new Dictionary<string, string>(p);
         if (!string.IsNullOrEmpty(token)) all["access_token"] = token;
@@ -282,7 +349,7 @@ public sealed class VkApiClient
         all["device_id"] = _device.DeviceId;
         all["client_id"] = VkConstants.ClientId;
         all["sig"] = VkSigner.Sign(method, all, VkConstants.ClientSecret);
-        return all;
+        return new SortedDictionary<string, string>(all, StringComparer.Ordinal);
     }
 
     private async Task<JsonElement> SendOnceAsync(string method, Dictionary<string, string> p, string? token, CancellationToken ct)
