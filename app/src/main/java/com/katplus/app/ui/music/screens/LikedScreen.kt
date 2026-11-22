@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -148,7 +149,7 @@ fun LikedScreen(viewModel: MusicViewModel = sharedMusicViewModel()) {
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 80.dp)
                 ) {
-                    items(tracks, key = { it.id ?: "${it.artist}_${it.title}_${it.duration}" }) { track ->
+                    itemsIndexed(tracks, key = { _, item -> item.id ?: "${item.artist}_${item.title}_${item.duration}" }) { index, track ->
                         val itemKey = track.id ?: "${track.artist}_${track.title}_${track.duration}"
                         ReorderableItem(reorderableState, key = itemKey) { _ ->
                           // Handle on the wrapper, not on the card, and only
@@ -161,7 +162,7 @@ fun LikedScreen(viewModel: MusicViewModel = sharedMusicViewModel()) {
                                 isLiked = true,
                                 isCached = cachedIds.contains(track.id),
                                 isDownloading = downloadingIds.contains(track.id),
-                                onClick = { viewModel.playTrack(track, tracks) },
+                                onClick = { viewModel.playTrack(track, tracks, targetIndex = index) },
                                 onSave = { viewModel.unlikeTrack(track) },
                                 onCache = { viewModel.toggleCache(track) },
                                 onAddToQueue = { viewModel.addToQueue(track) },

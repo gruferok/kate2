@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -125,13 +126,13 @@ fun CachedAudioScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 80.dp)
                 ) {
-                    items(filtered, key = { it.id ?: "${it.artist}_${it.title}_${it.duration}" }) { track ->
+                    itemsIndexed(filtered, key = { _, item -> item.id ?: "${item.artist}_${item.title}_${item.duration}" }) { index, track ->
                         TrackCard(
                             track = track,
                             isLiked = savedIds.contains(track.id),
                             isCached = cachedIds.contains(track.id),
                             isDownloading = downloadingIds.contains(track.id),
-                            onClick = { viewModel.playTrack(track, filtered) },
+                            onClick = { viewModel.playTrack(track, filtered, targetIndex = index) },
                             onSave = { viewModel.toggleLike(track) },
                             onCache = { viewModel.toggleCache(track) },
                             onAddToQueue = { viewModel.addToQueue(track) },

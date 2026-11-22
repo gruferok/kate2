@@ -42,8 +42,10 @@ PROD=(
     app/src/main/java/com/katplus/app/data/backup/BackupSpec.kt
     app/src/main/java/com/katplus/app/data/backup/LibraryExportSerializer.kt
     app/src/main/java/com/katplus/app/data/cache/SpanValidator.kt
+    app/src/main/java/com/katplus/app/data/cache/DownloadFailurePolicy.kt
     app/src/main/java/com/katplus/app/data/eq/EqBand.kt
     app/src/main/java/com/katplus/app/data/log/LogRedactor.kt
+    app/src/main/java/com/katplus/app/data/log/LogPayloads.kt
     app/src/main/java/com/katplus/app/data/remote/model/Friend.kt
     app/src/main/java/com/katplus/app/data/remote/model/TrackObject.kt
     app/src/main/java/com/katplus/app/data/repository/Discovery.kt
@@ -71,12 +73,15 @@ PROD=(
     app/src/main/java/com/katplus/app/sync/SyncProtocol.kt
     app/src/main/java/com/katplus/app/ui/music/DiscoveryState.kt
     app/src/main/java/com/katplus/app/ui/music/RepeatMirror.kt
+    app/src/main/java/com/katplus/app/ui/music/QueueIndexResolver.kt
 )
 
 TESTS=(
     app/src/test/java/com/katplus/app/data/backup/LibraryExportSerializerTest.kt
     app/src/test/java/com/katplus/app/data/cache/SpanValidatorTest.kt
+    app/src/test/java/com/katplus/app/data/cache/DownloadFailurePolicyTest.kt
     app/src/test/java/com/katplus/app/data/log/LogRedactorTest.kt
+    app/src/test/java/com/katplus/app/data/log/LogPayloadsTest.kt
     app/src/test/java/com/katplus/app/data/repository/LibraryMergeTest.kt
     app/src/test/java/com/katplus/app/data/repository/PageCursorTest.kt
     app/src/test/java/com/katplus/app/data/repository/VkApiRequestTest.kt
@@ -89,6 +94,7 @@ TESTS=(
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
     app/src/test/java/com/katplus/app/ui/music/RepeatMirrorTest.kt
+    app/src/test/java/com/katplus/app/ui/music/QueueIndexResolverTest.kt
     app/src/test/java/com/katplus/app/sync/ClockAndFollowTest.kt
     app/src/test/java/com/katplus/app/sync/PairingResponderTest.kt
     app/src/test/java/com/katplus/app/sync/SecureChannelTest.kt
@@ -98,7 +104,9 @@ TESTS=(
 TEST_CLASSES=(
     com.katplus.app.data.backup.LibraryExportSerializerTest
     com.katplus.app.data.cache.SpanValidatorTest
+    com.katplus.app.data.cache.DownloadFailurePolicyTest
     com.katplus.app.data.log.LogRedactorTest
+    com.katplus.app.data.log.LogPayloadsTest
     com.katplus.app.data.repository.LibraryMergeTest
     com.katplus.app.data.repository.PageCursorTest
     com.katplus.app.data.repository.VkApiRequestTest
@@ -111,6 +119,7 @@ TEST_CLASSES=(
     com.katplus.app.data.storage.LibraryLayoutTest
     com.katplus.app.service.MediaCommandBusTest
     com.katplus.app.ui.music.RepeatMirrorTest
+    com.katplus.app.ui.music.QueueIndexResolverTest
     com.katplus.app.sync.ClockSyncTest
     com.katplus.app.sync.FollowSyncTest
     com.katplus.app.sync.SyncCodecTest
