@@ -1,14 +1,14 @@
-JVM test harness — 2026-11-22T01:09:41Z
+JVM test harness — 2026-11-22T21:18:47Z
 kotlinc: info: kotlinc-jvm 2.4.21 (JRE 21.0.8+9-LTS)
 java   : openjdk version "21.0.8" 2025-07-15 LTS
-module : ab328b1
+module : 5472d66
 
 == 1/4 local dependencies
   coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
   provenance -> /home/user/kate2/rev/tools/jvm/libs/PROVENANCE.txt
 
-== 2/4 compiling 32 production files + 19 test classes
-  ok: 229 classes
+== 2/4 compiling 35 production files + 22 test classes
+  ok: 236 classes
 
 == 3/4 gson compat vs gson's own tokenizer
 gson compat self-test: checks=78 differences=0
@@ -30,6 +30,13 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SpanValidatorTest.oversized_spans_fail_a_known_length
   PASS  SpanValidatorTest.total_bytes_sums_lengths
   PASS  SpanValidatorTest.truncated_backing_file_is_not_complete
+  PASS  DownloadFailurePolicyTest.genuineFailureBurnsAnAttempt
+  PASS  DownloadFailurePolicyTest.http4xxIsPermanent
+  PASS  DownloadFailurePolicyTest.http5xxBurnsAnAttempt
+  PASS  DownloadFailurePolicyTest.networkExceptionKeepsAttempt
+  PASS  DownloadFailurePolicyTest.offlineKeepsAttempt
+  PASS  DownloadFailurePolicyTest.stoppingWinsOverEverything
+  PASS  DownloadFailurePolicyTest.trackUnavailableIsPermanent
   PASS  LogRedactorTest.bearerIsRedacted
   PASS  LogRedactorTest.emptyStringPassesThrough
   PASS  LogRedactorTest.formHeaderAndCookiePairsAreRedacted
@@ -39,6 +46,13 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  LogRedactorTest.redactionIsIdempotent
   PASS  LogRedactorTest.stackTraceStyleLineIsRedacted
   PASS  LogRedactorTest.vkTokenShapeIsRedactedAnywhere
+  PASS  LogPayloadsTest.cutInMiddleOfCyrillicCharStepsToBoundary
+  PASS  LogPayloadsTest.cyrillicAtLimitBoundary
+  PASS  LogPayloadsTest.exactlyAtLimitIsUnchanged
+  PASS  LogPayloadsTest.keepsTailNotHead
+  PASS  LogPayloadsTest.mixedAsciiAndCyrillicNeverMangles
+  PASS  LogPayloadsTest.surrogatePairAtCutIsKeptWhole
+  PASS  LogPayloadsTest.underLimitIsUnchanged
   PASS  LibraryMergeTest.complete refresh drops VK rows no longer on VK and takes VK order
   PASS  LibraryMergeTest.duplicates are collapsed so positions stay unique
   PASS  LibraryMergeTest.empty library takes the VK list as is
@@ -81,8 +95,14 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  VkRetryPolicyTest.read_methods_are_idempotent
   PASS  VkRetryPolicyTest.timeout_retries_reads_but_not_writes
   PASS  VkRetryPolicyTest.unknown_host_is_retried_even_for_mutations
+  PASS  VkAuthRefreshClientHarnessTest.garbageLenVarintReturnsNullInsteadOfLooping
+  PASS  VkAuthRefreshClientHarnessTest.oversizedLenReturnsNull
+  PASS  VkAuthRefreshClientHarnessTest.randomGarbageAlwaysTerminates
   PASS  VkAuthRefreshClientHarnessTest.serverErrorsAreTransientAtEveryEndpoint
   PASS  VkAuthRefreshClientHarnessTest.timeoutsAreTransientAtEveryEndpoint
+  PASS  VkAuthRefreshClientHarnessTest.truncatedFixed32ReturnsNull
+  PASS  VkAuthRefreshClientHarnessTest.truncatedLengthDelimitedReturnsNull
+  PASS  VkAuthRefreshClientHarnessTest.validFixed64PairStillParses
   PASS  SessionTokensTest.accountChange_dropsStoredRotator_evenWhenIncomingIsBlank
   PASS  SessionTokensTest.accountChanged_detection
   PASS  SessionTokensTest.blankIncoming_keepsStoredRotator
@@ -120,6 +140,15 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  RepeatMirrorTest.external_one_survives_double_echo_cycle
   PASS  RepeatMirrorTest.interleaved_external_change_racing_our_write_is_still_mirrored
   PASS  RepeatMirrorTest.stray_off_without_pending_echo_is_mirrored
+  PASS  QueueIndexResolverTest.currentQueueWithoutSlotResolvesById
+  PASS  QueueIndexResolverTest.emptyCurrentQueueStartsSingleTrackAtZero
+  PASS  QueueIndexResolverTest.explicitSlotWinsOnDuplicatesInCurrentQueue
+  PASS  QueueIndexResolverTest.explicitSlotWinsOnDuplicatesInNewQueue
+  PASS  QueueIndexResolverTest.negativeTargetIndexIsIgnored
+  PASS  QueueIndexResolverTest.newQueueUnknownTrackStartsAtZero
+  PASS  QueueIndexResolverTest.outOfRangeTargetIndexFallsBackToIdResolution
+  PASS  QueueIndexResolverTest.trackNotInCurrentQueueKeepsPointer
+  PASS  QueueIndexResolverTest.withoutTargetIndexDuplicatesFallBackToFirstOccurrence
   PASS  ClockSyncTest.docExample
   PASS  ClockSyncTest.picksLowestRttSample
   PASS  ClockSyncTest.rejectsNegativeAndHugeRtt
@@ -167,7 +196,7 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SyncCryptoTest.proofs_matchDocVector
   PASS  SyncCryptoTest.salt_isOrderedByIdButNoncesKeepRoleOrder
 
-passed=151 failed=0
+passed=180 failed=0
 RESULT: OK
 
 == summary

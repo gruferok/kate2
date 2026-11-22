@@ -1146,27 +1146,37 @@ class MusicViewModel @Inject constructor(
 
             // Update queue context. Mutation is confined to this main-dispatched
             // coroutine, so playQueueList/queueIndex stay coherent without locks.
+            // K-16: slot resolution lives in QueueIndexResolver (pure + tested):
+            // an explicit targetIndex always wins over id-resolution, so
+            // duplicate ids in the queue never collapse onto the first
+            // occurrence (wrong highlight / next-prev math).
             when {
                 queue != null -> {
                     // New queue context from a screen — fresh slot ids.
                     setQueueTracks(queue)
                     // Prefer the explicit slot; fall back to id-resolution only
                     // for taps coming from a non-queue list (Library/Liked/etc).
-                    queueIndex = (targetIndex?.takeIf { it in queue.indices })
-                        ?: queue.indexOfFirst { it.id == trackId }.coerceAtLeast(0)
-                }
-                targetIndex != null && targetIndex in playQueueList.indices -> {
-                    // Explicit slot into the current queue (next/prev/jump).
-                    // Bypass indexOfFirst so duplicate ids don't collapse.
-                    queueIndex = targetIndex
+                    queueIndex = QueueIndexResolver.resolve(
+                        newQueueIds = queue.map { it.id },
+                        currentQueueIds = emptyList(),
+                        trackId = trackId,
+                        targetIndex = targetIndex
+                    ) ?: 0
                 }
                 playQueueList.isEmpty() -> {
                     setQueueTracks(listOf(track))
                     queueIndex = 0
                 }
                 else -> {
-                    val idx = playQueueList.indexOfFirst { it.id == trackId }
-                    if (idx >= 0) queueIndex = idx
+                    // Explicit slot into the current queue (next/prev/jump), or
+                    // id-resolution for taps from non-queue lists; a track not
+                    // in the queue keeps the current pointer.
+                    QueueIndexResolver.resolve(
+                        newQueueIds = null,
+                        currentQueueIds = playQueueList.map { it.id },
+                        trackId = trackId,
+                        targetIndex = targetIndex
+                    )?.let { queueIndex = it }
                 }
             }
 
@@ -1220,6 +1230,13 @@ class MusicViewModel @Inject constructor(
                         }
                         try {
                             repository.getStreamUrl(trackId)
+                        } catch (e: CancellationException) {
+                            // A newer tap cancelled this job mid-resolve. Do NOT
+                            // fall through to the stored-URL fallback here: the
+                            // rest of this coroutine would keep running (no more
+                            // suspension points) and its setMediaItem would
+                            // overwrite the track the user just switched to.
+                            throw e
                         } catch (e: Exception) {
                             logger.w("MusicViewModel", "playTrack: getStreamUrl failed, using stored URL", e)
                             cachedEntity?.streamUrl?.takeIf { it.isNotBlank() }

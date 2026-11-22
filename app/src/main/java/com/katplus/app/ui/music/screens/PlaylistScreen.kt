@@ -498,7 +498,7 @@ fun PlaylistScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 80.dp)
                         ) {
-                            items(playlistTracks, key = { it.id ?: "${it.artist}_${it.title}_${it.duration}" }) { track ->
+                            itemsIndexed(playlistTracks, key = { _, item -> item.id ?: "${item.artist}_${item.title}_${item.duration}" }) { index, track ->
                                 val itemKey = track.id ?: "${track.artist}_${track.title}_${track.duration}"
                                 ReorderableItem(reorderableState, key = itemKey) { _ ->
                                   // Handle on the wrapper, not on the card, and
@@ -511,7 +511,7 @@ fun PlaylistScreen(
                                         isLiked = savedIds.contains(track.id),
                                         isCached = cachedIds.contains(track.id),
                                         isDownloading = downloadingIds.contains(track.id),
-                                        onClick = { viewModel.playTrack(track, playlistTracks) },
+                                        onClick = { viewModel.playTrack(track, playlistTracks, targetIndex = index) },
                                         onSave = { viewModel.toggleLike(track) },
                                         onCache = { viewModel.toggleCache(track) },
                                         onAddToQueue = { viewModel.addToQueue(track) },

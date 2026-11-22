@@ -37,7 +37,6 @@ class UploadWorker @Inject constructor(
         private const val BATCH_SIZE = 20
         private const val MAX_ATTEMPTS = 8
         private const val MAX_PAYLOAD_BYTES = 1_048_576 // 1 MB
-        private const val TRUNCATE_MARKER = "\n--- truncated ---\n"
 
         // K-13: the redaction pattern set lives in LogRedactor so the write
         // path (AppLogger) and the upload path share one implementation.
@@ -59,13 +58,10 @@ class UploadWorker @Inject constructor(
 
         fun redact(text: String): String = LogRedactor.redact(text)
 
-        fun trimPayload(content: String): String {
-            val bytes = content.toByteArray(Charsets.UTF_8)
-            if (bytes.size <= MAX_PAYLOAD_BYTES) return content
-            // Keep the tail (most recent log lines); prepend truncation marker.
-            val trimmed = String(bytes, bytes.size - MAX_PAYLOAD_BYTES, MAX_PAYLOAD_BYTES, Charsets.UTF_8)
-            return TRUNCATE_MARKER + trimmed
-        }
+        fun trimPayload(content: String): String =
+            // Implementation lives in LogPayloads so the UTF-8 boundary rule is
+            // unit-testable without dragging in Room/WorkManager (Этап 3).
+            LogPayloads.trimPayload(content, MAX_PAYLOAD_BYTES)
     }
 
     init {

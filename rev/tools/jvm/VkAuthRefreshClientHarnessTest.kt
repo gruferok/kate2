@@ -9,6 +9,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.ResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,5 +50,63 @@ class VkAuthRefreshClientHarnessTest {
     }
     @Test fun serverErrorsAreTransientAtEveryEndpoint() {
         for (target in listOf("auth.refreshTokens", "auth.refreshToken", "checkin", "register3")) runFailure(target, false)
+    }
+
+    // ── F-A5: parseCheckinResponse vs garbage protobuf ──────────────────────
+    // Before the guard, a huge length-delimited len varint cast to Int went
+    // NEGATIVE and moved pos BACKWARD — an infinite loop over the same bytes.
+
+    private fun parserClient() = VkAuthRefreshClient(
+        Context(), OkHttpClient { error("no HTTP expected") }, UserSession(exchange = null),
+        AppLogger(), VkDeviceIdProvider(), VkUserAgentProvider()
+    )
+
+    /** field1/wire2 + len = 0xFFFFFFFFFFFFFFF0 (toInt() = −16 → old code looped). */
+    @Test fun garbageLenVarintReturnsNullInsteadOfLooping() {
+        val data = byteArrayOf(
+            0x0A,
+            0xF0.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x01
+        )
+        assertNull(parserClient().parseCheckinResponse(data))
+    }
+
+    /** Positive-but-oversized len (2^31 + 1) must not wrap the Int offset. */
+    @Test fun oversizedLenReturnsNull() {
+        val data = byteArrayOf(
+            0x0A,
+            0x81.toByte(), 0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x08,
+            0x01, 0x02
+        )
+        assertNull(parserClient().parseCheckinResponse(data))
+    }
+
+    /** Declared length longer than the remaining bytes. */
+    @Test fun truncatedLengthDelimitedReturnsNull() {
+        assertNull(parserClient().parseCheckinResponse(byteArrayOf(0x0A, 0x05, 0x01)))
+    }
+
+    /** fixed32 tag with fewer than 4 bytes left. */
+    @Test fun truncatedFixed32ReturnsNull() {
+        assertNull(parserClient().parseCheckinResponse(byteArrayOf(0x0D, 0x01, 0x02)))
+    }
+
+    /** Regression: the real check-in payload (fields 7 and 8, fixed64) still parses. */
+    @Test fun validFixed64PairStillParses() {
+        val data = byteArrayOf(0x39, 1, 0, 0, 0, 0, 0, 0, 0, 0x41, 2, 0, 0, 0, 0, 0, 0, 0)
+        val auth = parserClient().parseCheckinResponse(data)
+        assertNotNull(auth)
+        assertEquals("1", auth!!.aid)
+        assertEquals("2", auth.securityToken)
+    }
+
+    /** A sweep of deterministic garbage must always terminate (null or a parse). */
+    @Test fun randomGarbageAlwaysTerminates() {
+        val rnd = java.util.Random(42)
+        val client = parserClient()
+        repeat(300) {
+            val data = ByteArray(rnd.nextInt(64)) { rnd.nextInt(256).toByte() }
+            client.parseCheckinResponse(data) // must not hang or throw
+        }
     }
 }

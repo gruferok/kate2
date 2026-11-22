@@ -121,3 +121,54 @@
 2. Сверка с десктопом по зеркальной таблице (раздел В) в обе стороны; расхождения — фикс + тест в `app/src/test` и (при зеркальном баге) в `desktop/tests`.
 3. Фиксы по находкам; прогон `rev/tools/jvm/run-jvm-tests.sh` + kt_balance; отчёт `rev/report/android-review.md` с теми же разделами А/Б/В/Г.
 4. После разблокировки billing — зелёный CI (xUnit 221+, Android unit, release APK) как гейт.
+
+---
+
+# Этап 3 (2026-11-22, ветка `arena/a4af7974-kate2`): аудит `git diff 3aefa03..HEAD -- desktop/` + добитие хвостов
+
+## 1. Аудит диффа (34 файла, +1864/−179) — влияние на П=профиль / О=окно / С=сеть+sync / А=авторизация
+
+| Файл | ± | П/О/С/А | Вердикт |
+|---|---|---|---|
+| `README.md` | 2 | — | Счётчик тестов (199) |
+| `Emo.Core/Playback/PlayQueue.cs` | 19 | — | K-38 clamp `Advance`; K-15-комментарий `RemoveAt` |
+| `Emo.Core/Storage/Persistence.cs` | 58 | П | Толерантное чтение: `SessionCompat.Read`, `.corrupt` вместо затирания, `LegacyDeviceId/UA` |
+| `Emo.Core/Storage/SessionCompat.cs` | 162+ | П | Новый парсер старых форматов (регистр/`_`, сек→мс, BOM, plain JSON, обёртки session/tokens/state) |
+| `Emo.Core/Sync/SyncCrypto.cs` | 89 | С | PBKDF2 200k (K-26), pair-code 8 символов, `PairFingerprint` (K-27 SAS), `Burn()` |
+| `Emo.Core/Sync/SyncMessages.cs` | 4 | С | `Pv` (int?) в pair-сообщениях |
+| `Emo.Core/Sync/SyncProtocol.cs` | 15 | С | `PairCodeTtlMs` 5 мин, `PairingVersion=2`, `PairIncompatible` |
+| `Emo.Core/Vk/VkApiClient.cs` | 155 | А/С | `RefreshResult` (transient≠fatal), single-flight-окно 5 с, `TokenIsReallyDeadAsync` (№0.2), цикл `CallAsync` перечитывает токен |
+| `Emo.Core/Vk/VkAuthClient.cs` | 38 | А | Зеркало `isAccountChanged` («0»=unknown), `resolveExchangeToken`, GCM чистится только при смене аккаунта |
+| `Emo.Core/Vk/VkTokenRefresher.cs` | 97 | А | `PathResult` (Ok/VkRejected/NetworkFailed), `sawNetwork→TransientFailure`, guard `len` в `ParseCheckinResponse` (C#-версия F-A5) |
+| `Emo.Desktop/App.xaml` | 1 | О | +`SettingsViews.xaml` |
+| `Emo.Desktop/Emo.Desktop.csproj` | 1 | О | +Resource `emo_logo.jpg` (файл в `Assets/` есть) |
+| `Emo.Desktop/MainWindow.xaml` | 6 | О | Кнопка «Хранилище» |
+| `Emo.Desktop/Services/AppServices.cs` | 36 | П/А | Сессия грузится ДО device-identity; восстановление `LegacyDeviceId/UA`; `SaveSettings` только при изменении |
+| `Emo.Desktop/Services/StorageLocations.cs` | 3 | — | `NumberFormatInfo` вместо ru-RU CultureInfo |
+| `Emo.Desktop/Services/StreamCache.cs` | 2 | — | `Task.Run(() => TrimNow())` (оверлоад-ловушка) |
+| `Emo.Desktop/Services/SyncConnection.cs` | 45 | С | pv-гейт, `ZeroMemory` ключей при `Close`, `Burn()` responder, `NormalizePairCode` |
+| `Emo.Desktop/Services/SyncService.cs` | 29 | С | Code вместо PIN, фп-тост K-27, нормализация ввода |
+| `Emo.Desktop/ViewModels/MainViewModel.cs` | 19 | поведение | K-15 (`RemoveFromQueue` играющего слота → преемник/Stop), `IOException`→текст |
+| `Emo.Desktop/ViewModels/StorageSettingsViewModel.cs` | 36 | О | `CanEditDownloads/Cache`, weak-event, `Task.Run`-лямбды |
+| `Views/DevicesView.xaml`+`.cs` | 21 | О | Поле кода XXXX-XXXX; удалён `OnPinPreviewTextInput` (XAML+code-behind синхронно) |
+| `Views/DownloadsView.xaml` | 17 | О | Кнопка «Настройки хранения» |
+| `Views/SettingsViews.xaml` | 12+ | О | DataTemplate → StorageSettingsView |
+| `Views/StorageSettingsView.xaml`+`.cs` | 300+ | О | Страница «Хранилище» (новая) |
+| тесты ×8 | 876 | — | `AuthSessionHotfixTests`(206+), `ScopedError5Tests`(152+), `SessionCompatTests`(217+), `VkAuthLoginParseTests`(110+), `QueueTests`(+28), `SyncTests`(+106), `VkClientTests`(+41), `VkFixesTests`(+16) |
+
+## 2. Спец-проверки
+
+1. **Старт при старом профиле (AccessToken есть, UserId пуст/"0")**: `AppServices` читает сессию до device-identity → `MainViewModel.Initialize`: `IsLoggedIn = Session.Current.HasToken` → `StartSessionAsync` → `GetLibraryAsync` сначала `ResolveUserIdAsync` (`users.get` → сохранение id) и при `owner == null` выходит с `null`. Запросов `audio.get` c `owner_id=0`/пустым **нет**. ✅
+2. **HasSession/IsLoggedIn**: условие — только `SessionData.HasToken` (по токену; UserId/ExchangeToken не требуются нигде). В Этапе 3 ужесточено до `!string.IsNullOrWhiteSpace` (пробельный «токен» — не сессия) + `SessionDataTests.cs`.
+3. **Параллельный старт 4–5 запросов**: цикл `CallAsync` перечитывает `_session.Current.AccessToken` каждую итерацию → после `Success` все берут ротированный токен; второй waiter в `RefreshOnceAsync` видит `now != tokenUsed` → `Success`. Повторный рефреш того же токена — только через `TransientRetryWindow` (5 с); `AuthRejected` фейл-фаст навсегда. Транзиент → `IOException`, **не** `AuthRequired`. Отдельного класса `SilentRefreshCoordinator` на desktop нет (на Android — есть, протестирован) — координация = `_refreshGate` + `_lastFailedToken`. ✅ (регрессии покрыты `AuthSessionHotfixTests`).
+4. **Пауза загрузок (K-35, desktop)**: менеджер не имеет паузы и счётчика попыток: `Cancel` → `DownloadState.Canceled`, `Retry` — вручную. Сжечь попытку нечем — дефект неприменим. ✅ верифицировано.
+
+## 3. Исправления Этапа 3 (desktop)
+
+| Что | Файл | Фикс |
+|---|---|---|
+| K-13b: `Redactor` не покрывал `refresh_token=` (из-за `\b` перед `token` в `refresh_token`), `sig=`, `vk1.a.*`, `Bearer`, JSON `client_secret`/`receipt` | `Emo.Core/Util/Log.cs` | Паттерны расширены до полного чек-листа + standalone-паттерн `vk1.a.` и `Bearer`; скраб идёт на уровне синка `FileLog` (message + error.Message). Тесты: `desktop/tests/Emo.Core.Tests/RedactorTests.cs` (8) |
+| HasToken: `IsNullOrEmpty` пропускал пробельный «токен» | `Emo.Core/Vk/Session.cs` | `!string.IsNullOrWhiteSpace(AccessToken)`; тесты: `SessionDataTests.cs` (3) |
+| Прочие C#-правки диффа (compile-eye проход 34 файлов) | — | Ошибок компиляции/nullable-проблем не найдено; 2 замечания выше — исправлены |
+
+**Примечание о верификации**: GitHub Actions заблокированы биллингом, а dot.net/aka.ms/nuget.org из песочницы недоступны (все пути к .NET SDK закрыты: npm/pypi/GitHub-releases перепробованы) — `dotnet build`/`dotnet test` выполнить негде. Новые xUnit-тесты и правки C# прогнать одной командой на машине с .NET: `dotnet test desktop/Emo.Desktop.sln -c Release`.

@@ -967,87 +967,108 @@ class DownloadManager @Inject constructor(
         IOException("Stream URL unavailable for $trackId (VK returned empty/invalid url)")
 
     private suspend fun handleFailure(queueEntry: DownloadQueueEntity, cause: Exception) {
-        // Permanently unavailable (no VK url) — fail immediately, never retry.
-        if (cause is TrackUnavailableException) {
-            appLogger.w(TAG, "download FAILED permanently (unavailable): ${queueEntry.trackId}")
-            downloadQueueDao.update(
-                queueEntry.copy(
-                    status = DownloadStatus.FAILED,
-                    retryCount = MAX_RETRIES,
-                    lastAttemptAt = System.currentTimeMillis(),
-                    errorMessage = "Трек недоступен (нет ссылки от VK)"
-                )
-            )
-            // Persist the unavailability so a mass re-cache doesn't resurrect
-            // this row (FAILED→QUEUED→FAILED) until the next library refresh —
-            // a blank streamUrl makes the next enqueueTrack skip it outright and
-            // the UI badge it "Недоступно". A later pull-to-refresh restores a
-            // real url if VK serves the track again (e.g. VPN toggled).
-            runCatching { trackDao.clearStreamUrl(queueEntry.trackId) }
-            return
-        }
+        // K-35: the verdict comes from DownloadFailurePolicy (pure +
+        // unit-tested); this function only maps it onto the queue row.
+        // `stopping` is checked FIRST there: pauseDownloads()/
+        // applyConcurrencyChange() abort in-flight transfers with ordinary
+        // exceptions ("Canceled", "stream closed") BEFORE the worker sees its
+        // CancellationException — in that window the failure is OUR OWN stop,
+        // not the track's fault, and must not burn a retry attempt.
+        val action = DownloadFailurePolicy.classify(
+            stopping = stopping,
+            trackUnavailable = cause is TrackUnavailableException,
+            httpCode = extractHttpResponseCode(cause),
+            online = networkAvailability.isOnline(),
+            networkException = isNetworkException(cause)
+        )
+        when (action) {
+            DownloadFailurePolicy.Action.REQUEUE_IMMEDIATE -> {
+                appLogger.i(TAG, "download interrupted by pause/stop: ${queueEntry.trackId} — re-queued, attempt kept")
+                runCatching {
+                    downloadQueueDao.update(
+                        queueEntry.copy(status = DownloadStatus.QUEUED, lastAttemptAt = System.currentTimeMillis())
+                    )
+                }
+            }
 
-        val httpCode = extractHttpResponseCode(cause)
-        if (httpCode != null && httpCode in 400..499) {
-            // HTTP 4xx — server responded with rejection (track removed,
-            // geo-blocked, access denied). Retrying won't fix it. Fail
-            // immediately so the loop doesn't churn forever.
-            appLogger.e(TAG, "download FAILED permanently (HTTP $httpCode): ${queueEntry.trackId} — ${cause.message}")
-            downloadQueueDao.update(
-                queueEntry.copy(
-                    status = DownloadStatus.FAILED,
-                    retryCount = queueEntry.retryCount + 1,
-                    lastAttemptAt = System.currentTimeMillis(),
-                    errorMessage = "HTTP $httpCode: ${cause.message}"
+            DownloadFailurePolicy.Action.FAIL_PERMANENT -> if (cause is TrackUnavailableException) {
+                // Permanently unavailable (no VK url) — fail immediately, never retry.
+                appLogger.w(TAG, "download FAILED permanently (unavailable): ${queueEntry.trackId}")
+                downloadQueueDao.update(
+                    queueEntry.copy(
+                        status = DownloadStatus.FAILED,
+                        retryCount = MAX_RETRIES,
+                        lastAttemptAt = System.currentTimeMillis(),
+                        errorMessage = "Трек недоступен (нет ссылки от VK)"
+                    )
                 )
-            )
-            return
-        }
+                // Persist the unavailability so a mass re-cache doesn't resurrect
+                // this row (FAILED→QUEUED→FAILED) until the next library refresh —
+                // a blank streamUrl makes the next enqueueTrack skip it outright and
+                // the UI badge it "Недоступно". A later pull-to-refresh restores a
+                // real url if VK serves the track again (e.g. VPN toggled).
+                runCatching { trackDao.clearStreamUrl(queueEntry.trackId) }
+            } else {
+                // HTTP 4xx — server responded with rejection (track removed,
+                // geo-blocked, access denied). Retrying won't fix it. Fail
+                // immediately so the loop doesn't churn forever.
+                val httpCode = extractHttpResponseCode(cause)
+                appLogger.e(TAG, "download FAILED permanently (HTTP $httpCode): ${queueEntry.trackId} — ${cause.message}")
+                downloadQueueDao.update(
+                    queueEntry.copy(
+                        status = DownloadStatus.FAILED,
+                        retryCount = queueEntry.retryCount + 1,
+                        lastAttemptAt = System.currentTimeMillis(),
+                        errorMessage = "HTTP $httpCode: ${cause.message}"
+                    )
+                )
+            }
 
-        // A failure caused by the device being offline is NOT the track's fault.
-        // We don't burn one of its retry attempts — re-queue without bumping
-        // retryCount so the song doesn't end up FAILED after a few tunnel
-        // entrances during the user's commute. The processor loop will block
-        // waiting for the network anyway.
-        val networkOut = !networkAvailability.isOnline() || isNetworkException(cause)
-        if (networkOut) {
-            appLogger.w(TAG, "download paused (no network): ${queueEntry.trackId} — will resume when online")
-            downloadQueueDao.update(
-                queueEntry.copy(
-                    status = DownloadStatus.QUEUED,
-                    lastAttemptAt = System.currentTimeMillis(),
-                    nextAttemptAt = System.currentTimeMillis() + 5_000L,
-                    errorMessage = "no network: ${cause.message}"
+            // A failure caused by the device being offline is NOT the track's fault.
+            // We don't burn one of its retry attempts — re-queue without bumping
+            // retryCount so the song doesn't end up FAILED after a few tunnel
+            // entrances during the user's commute. The processor loop will block
+            // waiting for the network anyway.
+            DownloadFailurePolicy.Action.REQUEUE_LATER -> {
+                appLogger.w(TAG, "download paused (no network): ${queueEntry.trackId} — will resume when online")
+                downloadQueueDao.update(
+                    queueEntry.copy(
+                        status = DownloadStatus.QUEUED,
+                        lastAttemptAt = System.currentTimeMillis(),
+                        nextAttemptAt = System.currentTimeMillis() + 5_000L,
+                        errorMessage = "no network: ${cause.message}"
+                    )
                 )
-            )
-            return
-        }
+            }
 
-        val newRetry = queueEntry.retryCount + 1
-        appLogger.w(TAG, "download failed ${queueEntry.trackId} attempt=$newRetry: ${cause.message}", cause)
-        if (newRetry < MAX_RETRIES) {
-            // Exponential backoff: 2^retry minutes, capped at 32 min
-            val backoffMs = (2.0.pow(newRetry.toDouble()) * 60 * 1000).toLong()
-                .coerceAtMost(32 * 60 * 1000L)
-            downloadQueueDao.update(
-                queueEntry.copy(
-                    status = DownloadStatus.QUEUED,
-                    retryCount = newRetry,
-                    lastAttemptAt = System.currentTimeMillis(),
-                    nextAttemptAt = System.currentTimeMillis() + backoffMs,
-                    errorMessage = cause.message
-                )
-            )
-        } else {
-            appLogger.e(TAG, "download permanently failed: ${queueEntry.trackId} after $newRetry attempts")
-            downloadQueueDao.update(
-                queueEntry.copy(
-                    status = DownloadStatus.FAILED,
-                    retryCount = newRetry,
-                    lastAttemptAt = System.currentTimeMillis(),
-                    errorMessage = cause.message
-                )
-            )
+            DownloadFailurePolicy.Action.BURN_ATTEMPT -> {
+                val newRetry = queueEntry.retryCount + 1
+                appLogger.w(TAG, "download failed ${queueEntry.trackId} attempt=$newRetry: ${cause.message}", cause)
+                if (newRetry < MAX_RETRIES) {
+                    // Exponential backoff: 2^retry minutes, capped at 32 min
+                    val backoffMs = (2.0.pow(newRetry.toDouble()) * 60 * 1000).toLong()
+                        .coerceAtMost(32 * 60 * 1000L)
+                    downloadQueueDao.update(
+                        queueEntry.copy(
+                            status = DownloadStatus.QUEUED,
+                            retryCount = newRetry,
+                            lastAttemptAt = System.currentTimeMillis(),
+                            nextAttemptAt = System.currentTimeMillis() + backoffMs,
+                            errorMessage = cause.message
+                        )
+                    )
+                } else {
+                    appLogger.e(TAG, "download permanently failed: ${queueEntry.trackId} after $newRetry attempts")
+                    downloadQueueDao.update(
+                        queueEntry.copy(
+                            status = DownloadStatus.FAILED,
+                            retryCount = newRetry,
+                            lastAttemptAt = System.currentTimeMillis(),
+                            errorMessage = cause.message
+                        )
+                    )
+                }
+            }
         }
     }
 

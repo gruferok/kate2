@@ -485,7 +485,10 @@ class VkAuthRefreshClient @Inject constructor(
      * Walks the protobuf response varint-by-varint looking for fixed64 fields
      * 7 (AID) and 8 (securityToken). Modeled after vodka2's SmallProtobufHelper.
      */
-    private fun parseCheckinResponse(data: ByteArray): CheckinAuth? {
+    // F-A5: internal so the garbage-protobuf regression tests can drive the
+    // parser directly (same rule as the C# side: malformed input = null, never
+    // a loop or an exception).
+    internal fun parseCheckinResponse(data: ByteArray): CheckinAuth? {
         var pos = 0
         var aid: String? = null
         var securityToken: String? = null
@@ -514,12 +517,16 @@ class VkAuthRefreshClient @Inject constructor(
                 }
                 2 -> { // length-delimited
                     val (len, np) = readVarint(data, pos) ?: return null
+                    // F-A5, mirror of the C# reader (VkTokenRefresher
+                    // parseCheckinResponse): guard BEFORE trusting the length.
+                    // A garbage varint cast to Int becomes negative and moves
+                    // pos BACKWARD, looping forever over the same bytes.
+                    if (len < 0L || len > (data.size - np).toLong()) return null
                     pos = np + len.toInt()
-                    if (pos > data.size) return null
                 }
                 5 -> { // fixed32
+                    if (data.size - pos < 4) return null
                     pos += 4
-                    if (pos > data.size) return null
                 }
                 else -> {
                     appLogger.w(TAG, "unknown wire type $wireType at $tagStart")
@@ -561,7 +568,7 @@ class VkAuthRefreshClient @Inject constructor(
         return combined.toString()
     }
 
-    private data class CheckinAuth(val aid: String, val securityToken: String)
+    internal data class CheckinAuth(val aid: String, val securityToken: String)
 
     companion object {
         private const val TAG = "VkAuthRefreshClient"

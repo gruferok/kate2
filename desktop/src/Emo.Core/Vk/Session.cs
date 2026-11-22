@@ -25,7 +25,10 @@ public sealed class SessionData
     /// <summary>Display name fetched after login; cosmetic only.</summary>
     public string? UserName { get; set; }
 
-    public bool HasToken => !string.IsNullOrEmpty(AccessToken);
+    /// <summary>The session is "logged in" when it has an access token — nothing
+    /// else is required (old profiles may hold no UserId/ExchangeToken yet; the
+    /// id is resolved later via users.get). Whitespace is not a token.</summary>
+    public bool HasToken => !string.IsNullOrWhiteSpace(AccessToken);
 
     public SessionData Clone() => (SessionData)MemberwiseClone();
 }

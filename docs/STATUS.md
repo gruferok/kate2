@@ -1,6 +1,7 @@
 # STATUS — состояние реестра K-01…K-44
 
-Обновлено: 2026-11-12, ветка `arena/7d6ea878-kate2` (Пачка 3, финальная доводка v1).
+Обновлено: 2026-11-22, ветка `arena/a4af7974-kate2` (Этап 3: закрыты K-13b, K-16, K-35; F-A5 и UTF-8-trim починены).
+Ранее: 2026-11-12, ветка `arena/7d6ea878-kate2` (Пачка 3, финальная доводка v1).
 Реестр и формулировки: `rev/report/consensus.md`. Закрытие фиксируется по коду
 в `main` (Пачки 1–2: `1c2aba63`, `a5a6b06`) и в текущей ветке (Пачка 3).
 
@@ -28,10 +29,10 @@
 | K-11 | Go-модуль не компилируется; 23 МБ спуфера = 51% APK | **закрыт** — `-PincludeTlsSpoof` (по умолчанию `.so` не пакуются; `NativeVkClient`/`native/vk_tls_spoof` сохранены) | Пачка 1 |
 | K-12 | `hasPermission()` = true на API < 30 | **закрыт** — runtime-запрос для 24–29, «Все файлы» для 30+ | Пачка 2 |
 | K-13 | Токены/секреты в логах | **закрыт** — redact в `AppLogger`/upload-пути | Пачка 1 |
-| K-13b | Логи: остаточные пути утечки (Low) | **открыт** (не в ТЗ Пачек 1–3) | — |
+| K-13b | Логи: остаточные пути утечки (Low) | **закрыт** (Этап 3) — desktop `Redactor` расширен до полного чек-листа (`refresh_token`, `sig`, `vk1.a.*`, `Bearer`, JSON `client_secret`/`receipt`) + xUnit; Android: crash-хендлер `App.kt`, дампы исключений `AppLogger` (redact собранной строки со стеком) и экспорт баг-репортов (`shipReport` → `UploadWorker.redact`) проверены — утечек не осталось | Этап 3 |
 | K-14 | `lockApp` fail-open офлайн | **закрыт (решение)** — fail-open сохранён сознательно (офлайн не блокирует плеер); формат защищён после K-30 (подпись через `roomIdentityHash`) | решение |
 | K-15 | `removeFromQueue` играющего слота пропускает следующий | **закрыт** (Пачка 3) — Android + `desktop/Emo.Core` (`MainViewModel.RemoveFromQueue`, `PlayQueue.RemoveAt`), unit-тесты | Пачка 3 |
-| K-16 | `playTrack(track, queue)` без `targetIndex` → `indexOfFirst` на дубликатах | **открыт** (не в ТЗ Пачек 1–3) | — |
+| K-16 | `playTrack(track, queue)` без `targetIndex` → `indexOfFirst` на дубликатах | **закрыт** (Этап 3) — `QueueIndexResolver` (pure + 9 тестов): явный слот всегда побеждает id-резолюцию; `targetIndex` передаётся из всех экранов со списками (Library/Liked/Playlist/Cached — `itemsIndexed`) | Этап 3 |
 | K-17 | Эхо `onRepeatModeChanged` затирает внешний ALL/ONE | **закрыт** (Пачка 3) — `RepeatMirror` (анти-эхо окно, Инв.1/2), 5 тестов | Пачка 3 |
 | K-18 | `persistPlaybackState`: очередь без текущего трека, позиция чужого item | **закрыт** (Пачка 3) — очередь пишется всегда; позиция только для своего `mediaId` (R2-09/R2-10) | Пачка 3 |
 | K-19 | `performNativeRequest` глотает `VkApiError` → 14/15 недостижимы | **закрыт** (Пачка 3) — `VkRetryPolicy`: фатальные (5, 14, 15, 100…) не ретраятся | Пачка 3 |
@@ -50,7 +51,7 @@
 | K-32 | ~105 МБ бинарников в git (jniLibs, APK) | **открыт** (не в ТЗ Пачек 1–3; `.so` оставлены свитчем `-PincludeTlsSpoof`) | — |
 | K-33 | Хардкод путей сборки, Go без CI | **частично закрыт** — CI (`ci.yml`: Go + Android + Windows) появился в Пачках 1–2; хардкоды пути в Go-сборке остались | Пачки 1–2 |
 | K-34 | `UserSession`: два пути создания | **закрыт** (Пачка 3) — мёртвый `provideUserSession` удалён (`@Inject constructor` — единственный путь); `provideContext` оставлен (нужен квалификатор) | Пачка 3 |
-| K-35 | Пауза загрузок: гоночное окно жжёт попытку | **открыт** (не в ТЗ Пачек 1–3) | — |
+| K-35 | Пауза загрузок: гоночное окно жжёт попытку | **закрыт** (Этап 3) — `DownloadFailurePolicy.classify` (pure + 7 тестов): `stopping` (пауза/рестарт пула) → пере-постановка в очередь БЕЗ сжигания попытки и без backoff; desktop: дефекта нет (Cancel → `Canceled`, счётчика попыток нет) — верифицировано | Этап 3 |
 | K-36 | `applicationId = com.vkontakte.music` + чужой OAuth-`client_id`/секрет | **владелец** (правовая квалификация — вне статического анализа) | — |
 | K-36b | Google check-in ради FCM-квитанции | **владелец** (то же) | — |
 | K-37 | Мёртвые остатки flat-file эры (`AUDIO_CACHE_DIR` и пр.) | **закрыт** (Пачка 3) — `AUDIO_CACHE_DIR` удалён из `CacheJanitor`/`DownloadManager`; мёртвый `*.bin`-sweep удалён | Пачка 3 |

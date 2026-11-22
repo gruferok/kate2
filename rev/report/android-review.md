@@ -188,5 +188,33 @@
 
 - Новые/изменённые тесты: `app/src/test/.../SessionTokensTest.kt` (+2 кейса «0»), `app/src/test/.../LoginErrorRulesTest.kt` (новый, 4 кейса). Десктопные №0 — `desktop/tests/Emo.Core.Tests/ScopedError5Tests.cs` (5 кейсов, Этап «Приоритет №0»).
 - `rev/tools/jvm/run-jvm-tests.sh`: **151/151 PASS** (было 145) — `rev/report/jvm-tests.log`.
+
+---
+
+# Этап 3 (2026-11-22, ветка `arena/a4af7974-kate2`): добитие хвостов + adversarial pass
+
+## Исправления
+
+| ID | Файл:строка | Что | Фикс |
+|---|---|---|---|
+| F-A5 | `data/session/VkAuthRefreshClient.kt` (`parseCheckinResponse`, case 2) | `pos = np + len.toInt()` без проверки границ: мусорный varint-`len` после `toInt()` уходил в минус → `pos` шагал НАЗАД → бесконечный цикл на тех же байтах (или `AIOOBE` на отрицательном индексе) | Guard `if (len < 0L \|\| len > (data.size - np).toLong()) return null` (зеркало C# `VkTokenRefresher.parseCheckinResponse`); case 5 — проверка `data.size - pos < 4` до шага. Плюс `internal`-видимость для теста. Тесты: `VkAuthRefreshClientHarnessTest` +6 (мусорный len-варинт, обрезанные len/fixed32, регрессия валидного payload, sweep 300 случайных массивов) |
+| trimPayload | `data/log/UploadWorker.kt` (`trimPayload`) | Обрезка лог-пейлоада шла по сырому байтовому сдвигу: многобайтовый символ (кириллица 2 байта, эмодзи 4 байта = суррогатная пара) на границе лимита резался пополам → U+FFFD-мусор в выгрузке | Логика вынесена в `data/log/LogPayloads.kt` (pure): точка реза сдвигается вперёд за continuation-байты (0b10xxxxxx) — символ либо целиком остаётся, либо целиком отбрасывается. `UploadWorker.trimPayload` делегирует (API не менялся; `RemoteLogShipper` не тронут). Тесты: `LogPayloadsTest` (7, включая кириллицу/эмодзи на границе) |
+| K-16 | `ui/music/MusicViewModel.kt` (`playTrack`) + экраны | Дубликаты id в очереди схлопывались на первое вхождение: экраны вызывали `playTrack(track, list)` без слота, ветка `else` тоже шла через `indexOfFirst` | `ui/music/QueueIndexResolver.kt` (pure, 9 тестов): явный `targetIndex` всегда побеждает; `itemsIndexed` + `targetIndex = index` во всех экранах со списками (`LibraryScreen`, `LikedScreen`, `PlaylistScreen`, `CachedAudioScreen`) |
+| Гонка переключения | `ui/music/MusicViewModel.kt` (`playTrack`, catch вокруг `getStreamUrl`) | `catch (e: Exception)` вокруг suspend-вызова ГЛОТАЛ `CancellationException`: протухший `playJob` переживал `playJob?.cancel()` и, дойдя до фолбэка на сохранённый URL, дорастал до `setMediaItem`/`prepare` — затирая трек, на который только что переключился пользователь («играет предыдущий») | Явный `catch (e: CancellationException) { throw e }` перед фолбэком (на desktop-стороне фильтр `e is not OperationCanceledException` + guard `_playSeq` уже стояли — зеркало восстановлено) |
+| K-35 | `data/cache/DownloadManager.kt` (`handleFailure`) | Гоночное окно паузы: `stopAllTransfers()` рвёт in-flight-запросы обычными `IOException("Canceled"/"stream closed")` ДО того, как воркер увидит свой `CancellationException` → `handleFailure` шёл в burn-путь: попытка сжигалась + backoff 2–32 мин вместо мгновенного resume | Вывод классифицирует `data/cache/DownloadFailurePolicy.classify` (pure, 7 тестов): `stopping` (пауза/`applyConcurrencyChange`) → `REQUEUE_IMMEDIATE` (попытка цела, `nextAttemptAt = null`). Остальные вердикты сохранены (unavailable/4xx → FAILED; офлайн/сеть → requeue без burn; прочее → burn) |
+| K-13b (Android) | `App.kt`, `AppLogger.kt`, `RemoteLogShipper.kt` | Проверены остаточные пути утечек: crash-хендлер пишет через `AppLogger` (redact собранной строки со стеком), дампы исключений (`printStackTrace` в `StringWriter`) попадают под `LogRedactor.redact`, экспорт баг-репортов (`shipReport`/`ship`) редактирует и текст, и вложенный лог | Действий не потребовалось — верифицировано |
+
+## Adversarial pass (блок 4) — вердикты
+
+- **LanSyncManager/PeerConnection**: утечек корутин/сокетов нет — liveness-свип `maintenance()` (`READY_IDLE_TIMEOUT_MS`/`UNAUTH_TIMEOUT_MS`/`HELLO_TIMEOUT_MS` + ping 10–20 с), `readLineLimited` ограничен `MAX_LINE_BYTES`, гонка `seq` закрыта `synchronized(sign + enqueue)` в `sendSigned`, `conns` = `CopyOnWriteArrayList`, `closeConn` чистит `nextPingAt`/pairing/follow. Дефектов не найдено.
+- **MusicPlaybackService/EqualizerEngine**: `onDestroy` релизит engine/player/session; `DynamicsProcessing` за API 28 guard'ом; audio focus — через ExoPlayer `handleAudioFocus=true`. OK.
+- **DownloadManager (прочее)**: отмена/пауза (NonCancellable-сбросы строк), конкурентный `claimMutex`, byte-count-верификация до `markCached` — OK. **INFO**: pre-flight проверки свободного места нет; при полном диске попытки сжигаются с backoff и строка корректно уходит в FAILED с понятной ошибкой, атомарные `.part`→rename не дают порчи — осознанно оставлено как есть (не сжигать попытки здесь = вечный spin воркеров).
+- **StorageMigration** (`reconcileCacheWithDisk`, `portHlsToFile`, `remuxTsToM4a`, `convertLibraryToMp3Once`, `repairCorruptionOnce`): паттерны K-06/K-07 соблюдены (`.part`→fsync→rename, delete-last, promote-then-delete, `hasLiveFile`), `csd-0`!! под `containsKey`. OK.
+- **MusicViewModel (прочее)**: `playJob?.cancel()` + `catch CancellationException → rethrow` (после фикса), `sessionEpoch`-guard, `persistPlaybackState` K-18 — OK.
+
+## Прогоны
+- `rev/tools/jvm/run-jvm-tests.sh` → **180/180 PASS** (было 151; +29: F-A5 ×6, LogPayloads ×7, QueueIndexResolver ×9, DownloadFailurePolicy ×7) — `rev/report/jvm-tests.log`.
+- `kt_balance.py` — all balanced (все затронутые `.kt`).
+- `dotnet build`/`dotnet test` в песочнице невозможны (см. раздел 1 отчёта Этапа 3 в чате) — новые xUnit-тесты (`RedactorTests.cs`, `SessionDataTests.cs`) и правки `Log.cs`/`Session.cs` требуют одного прогона на машине с .NET.
 - `rev/tools/kt_balance.py` по всем 7 затронутым .kt: «all files balanced».
 - Сборки Android/.NET/Go — только CI (локально .NET/Android SDK нет).

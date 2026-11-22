@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import sh.calvin.reorderable.ReorderableItem
@@ -385,7 +386,7 @@ fun LibraryScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 80.dp)
                     ) {
-                        items(visibleTracks, key = { it.id ?: "${it.artist}_${it.title}_${it.duration}" }) { track ->
+                        itemsIndexed(visibleTracks, key = { _, item -> item.id ?: "${item.artist}_${item.title}_${item.duration}" }) { index, track ->
                             val itemKey = track.id ?: "${track.artist}_${track.title}_${track.duration}"
                             ReorderableItem(reorderableState, key = itemKey) { _ ->
                               // The handle lives on this wrapper, never on the
@@ -414,7 +415,7 @@ fun LibraryScreen(
                                         } else {
                                             // Queue = what's on screen, so playing a
                                             // search hit advances through the results.
-                                            viewModel.playTrack(track, visibleTracks)
+                                            viewModel.playTrack(track, visibleTracks, targetIndex = index)
                                         }
                                     },
                                     onSave = { viewModel.toggleLike(track) },
