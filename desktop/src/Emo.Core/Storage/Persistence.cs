@@ -143,6 +143,12 @@ public static class JsonFile
 /// Session persisted as one encrypted blob. The protector is DPAPI
 /// (CurrentUser) on Windows, so the token is unreadable to other accounts and
 /// useless if the file is copied to another machine.
+///
+/// Loading is tolerant: older builds wrote the JSON in other field casings
+/// and kept the device identity inside the blob, and some files ended up on
+/// disk unencrypted. A file that can be read at all must yield its session —
+/// dropping it "because the schema moved" is what threw live accounts to the
+/// login screen. See <see cref="SessionCompat"/>.
 /// </summary>
 public sealed class ProtectedSessionStore : ISessionStore
 {
@@ -152,12 +158,25 @@ public sealed class ProtectedSessionStore : ISessionStore
     private readonly object _gate = new();
     private SessionData _data;
 
+    /// <summary>
+    /// Device id found in an old-format session file (null for current-format
+    /// files). The stored token is bound to it — VK answers error 5 for any
+    /// other device triple — so the host should seed its settings from here.
+    /// </summary>
+    public string? LegacyDeviceId { get; }
+
+    /// <summary>See <see cref="LegacyDeviceId"/>.</summary>
+    public string? LegacyUserAgent { get; }
+
     public ProtectedSessionStore(string path, IDataProtector protector, ILog log)
     {
         _path = path;
         _protector = protector;
         _log = log;
-        _data = LoadOrEmpty();
+        var loaded = LoadOrEmpty();
+        _data = loaded.Data;
+        LegacyDeviceId = loaded.LegacyDeviceId;
+        LegacyUserAgent = loaded.LegacyUserAgent;
     }
 
     public event Action? Changed;
@@ -187,20 +206,47 @@ public sealed class ProtectedSessionStore : ISessionStore
         Changed?.Invoke();
     }
 
-    private SessionData LoadOrEmpty()
+    private SessionReadResult LoadOrEmpty()
     {
         try
         {
-            if (!File.Exists(_path)) return new SessionData();
-            var plain = _protector.Unprotect(File.ReadAllBytes(_path));
-            return JsonSerializer.Deserialize(plain, EmoJsonContext.Default.SessionData) ?? new SessionData();
+            if (!File.Exists(_path)) return new SessionReadResult(new SessionData(), null, null);
+            var raw = File.ReadAllBytes(_path);
+
+            // 1) Current format: DPAPI blob over JSON. 2) Older builds wrote
+            // plain JSON (any BOM) — readable as-is. Whichever decodes, the
+            // tolerant reader extracts the fields.
+            byte[]? plain = null;
+            try
+            {
+                plain = _protector.Unprotect(raw);
+            }
+            catch (Exception e)
+            {
+                _log.W("Session", $"unprotect failed ({e.GetType().Name}); trying plain JSON");
+            }
+
+            var result = SessionCompat.Read(plain ?? raw);
+            // DPAPI "succeeded" into non-JSON garbage while the file itself
+            // holds readable JSON: try the raw bytes before giving up.
+            if (result == null && plain != null) result = SessionCompat.Read(raw);
+            if (result == null)
+            {
+                // Not our JSON at all. Keep it for hand recovery instead of
+                // letting the next save overwrite it, and start logged out.
+                _log.W("Session", "load failed: unreadable; kept as .corrupt, starting logged out");
+                try { File.Move(_path, _path + ".corrupt", overwrite: true); }
+                catch (Exception me) when (me is IOException or UnauthorizedAccessException) { }
+                return new SessionReadResult(new SessionData(), null, null);
+            }
+            return result;
         }
         catch (Exception e)
         {
             // A blob from another Windows account/machine can't be decrypted:
             // treat as logged out rather than crash at startup.
             _log.W("Session", $"load failed ({e.GetType().Name}); starting logged out");
-            return new SessionData();
+            return new SessionReadResult(new SessionData(), null, null);
         }
     }
 

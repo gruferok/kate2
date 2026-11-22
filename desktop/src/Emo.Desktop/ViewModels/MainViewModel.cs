@@ -1272,6 +1272,7 @@ public sealed class MainViewModel : ObservableObject
         VkCaptchaException => "VK просит капчу — повторите действие",
         VkApiException v => $"VK: ошибка {v.Code}",
         HttpRequestException or TaskCanceledException => "Нет связи с VK",
+        IOException => "Не удалось прочитать или записать файл",
         UrlExpiredException => "Ссылка VK устарела — попробуйте ещё раз",
         InvalidOperationException => e.Message,
         _ => e.Message

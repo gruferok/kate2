@@ -464,12 +464,15 @@ public sealed class VkTokenRefresher : ITokenRefresher
                     break;
                 case 2:
                     if (!TryReadVarint(data, ref pos, out var len)) return null;
+                    // Guard before trusting the length: a garbage one cast to
+                    // int could be negative and move pos BACKWARD, looping
+                    // forever over the same bytes.
+                    if (len > (ulong)(data.Length - pos)) return null;
                     pos += (int)len;
-                    if (pos > data.Length) return null;
                     break;
                 case 5:
+                    if (data.Length - pos < 4) return null;
                     pos += 4;
-                    if (pos > data.Length) return null;
                     break;
                 default:
                     return null;

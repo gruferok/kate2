@@ -50,4 +50,26 @@ class SessionTokensTest {
     fun nothingStored_staysNull() {
         assertNull(SessionTokens.resolveExchangeToken(null, null, accountChanged = false))
     }
+
+    /**
+     * The desktop's VkAuthClient.ParseResponse now follows exactly this
+     * decision table (pinned in VkAuthLoginParseTests.cs on the C# side):
+     * an unknown/blank id on either side is NOT a change of account, and the
+     * rotator merge has the three branches below. Both platforms must stay in
+     * lockstep — a divergence here is the K-05 class of bug.
+     */
+    @Test
+    fun desktop_mirror_decision_table() {
+        assertFalse(SessionTokens.isAccountChanged("   ", "5"))
+        assertFalse(SessionTokens.isAccountChanged("5", "   "))
+        assertFalse(SessionTokens.isAccountChanged("5", "5"))
+        assertTrue(SessionTokens.isAccountChanged("5", "7"))
+
+        assertEquals("ex1", SessionTokens.resolveExchangeToken("ex1", "", accountChanged = false))
+        assertEquals("ex1", SessionTokens.resolveExchangeToken("ex1", null, accountChanged = false))
+        assertEquals("ex2", SessionTokens.resolveExchangeToken("ex1", "ex2", accountChanged = false))
+        assertEquals("ex2", SessionTokens.resolveExchangeToken("ex1", "ex2", accountChanged = true))
+        assertNull(SessionTokens.resolveExchangeToken("ex1", "", accountChanged = true))
+        assertNull(SessionTokens.resolveExchangeToken(null, null, accountChanged = false))
+    }
 }
