@@ -35,18 +35,50 @@ public sealed class AppServices : IDisposable
         Store = new LibraryStore(Paths, Log);
         Settings = Store.LoadSettings();
 
+        // Load the session BEFORE the device decision: older builds kept the
+        // device identity inside session.bin, and the stored token is bound to
+        // that (device_id, user_agent) pair — minting a fresh triple here is
+        // exactly what turned "old session file + new build" into VK error 5
+        // and a kick to the login screen.
+        var sessionStore = new ProtectedSessionStore(Paths.SessionFile, new DpapiProtector(), Log);
+        Session = sessionStore;
+
+        var identityChanged = false;
+        if (!string.IsNullOrEmpty(sessionStore.LegacyDeviceId) && !string.IsNullOrEmpty(sessionStore.LegacyUserAgent))
+        {
+            if (Settings.DeviceId != sessionStore.LegacyDeviceId || Settings.UserAgent != sessionStore.LegacyUserAgent)
+                Log.W("App", "device identity restored from the old session file (the token is bound to it)");
+            Settings.DeviceId = sessionStore.LegacyDeviceId;
+            Settings.UserAgent = sessionStore.LegacyUserAgent;
+            identityChanged = true;
+        }
+        else
+        {
+            // Partial extras: fill in whatever the settings are missing.
+            if (!string.IsNullOrEmpty(sessionStore.LegacyDeviceId) && string.IsNullOrEmpty(Settings.DeviceId))
+            {
+                Settings.DeviceId = sessionStore.LegacyDeviceId;
+                identityChanged = true;
+            }
+            if (!string.IsNullOrEmpty(sessionStore.LegacyUserAgent) && string.IsNullOrEmpty(Settings.UserAgent))
+            {
+                Settings.UserAgent = sessionStore.LegacyUserAgent;
+                identityChanged = true;
+            }
+        }
+
         // The device identity must survive restarts: VK ties tokens to it.
         if (string.IsNullOrEmpty(Settings.DeviceId) || string.IsNullOrEmpty(Settings.UserAgent))
         {
             var fresh = DeviceProfile.CreateNew();
             Settings.DeviceId = fresh.DeviceId;
             Settings.UserAgent = fresh.UserAgent;
-            Store.SaveSettings(Settings);
+            identityChanged = true;
         }
+        if (identityChanged) Store.SaveSettings(Settings);
         Device = new DeviceProfile(Settings.DeviceId!, Settings.UserAgent!);
 
         Http = EmoHttp.Create();
-        Session = new ProtectedSessionStore(Paths.SessionFile, new DpapiProtector(), Log);
         Api = new VkApiClient(Http, Session, Device, Log)
         {
             Refresher = new VkTokenRefresher(Http, Session, Device, Log)

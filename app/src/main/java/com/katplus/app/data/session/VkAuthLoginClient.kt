@@ -149,9 +149,14 @@ class VkAuthLoginClient @Inject constructor(
             val exchangeToken = json.get("exchange_token")?.takeIf { !it.isJsonNull }?.asString
                 ?: json.get("webview_refresh_token")?.takeIf { !it.isJsonNull }?.asString
             val createdMs = System.currentTimeMillis()
+            // F-A1 (review 1_V14): never persist "0" as the user id. A missing
+            // `user_id` must stay "unknown" (null): "0" used to count as a real
+            // id in isAccountChanged, so the first later write with a real id
+            // wiped the rotator (K-05) as if the account had changed. VK ids
+            // start at 1, so `userId > 0` is exactly "parsed a real id".
             userSession.setTokens(
                 accessToken = token,
-                userId = userId.toString(),
+                userId = SessionTokens.normalizeUserId(userId),
                 createdAtMs = createdMs,
                 exchangeToken = exchangeToken
             )
@@ -185,13 +190,16 @@ class VkAuthLoginClient @Inject constructor(
             }
             "invalid_request", "invalid_client" -> {
                 val errType = json.get("error_type")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
-                if (errType.contains("password", ignoreCase = true) ||
-                    errType.contains("incorrect", ignoreCase = true) ||
-                    description.contains("password", ignoreCase = true)
-                ) {
-                    return LoginOutcome.WrongCredentials("Неверный логин или пароль")
+                // F-A4 (review 1_V14): branch order lives in [LoginErrorRules]
+                // (pure, unit-tested; mirrors desktop VkAuthClient).
+                return when (LoginErrorRules.classifyInvalidRequest(errType, description)) {
+                    LoginErrorRules.Kind.WRONG_CODE ->
+                        LoginOutcome.WrongCredentials("Неверный код подтверждения")
+                    LoginErrorRules.Kind.WRONG_CREDENTIALS ->
+                        LoginOutcome.WrongCredentials("Неверный логин или пароль")
+                    LoginErrorRules.Kind.BLOCKED ->
+                        LoginOutcome.Blocked(description.ifBlank { "VK отклонил запрос: $error" })
                 }
-                return LoginOutcome.Blocked(description.ifBlank { "VK отклонил запрос: $error" })
             }
             else -> {
                 // Do NOT echo the raw body — VK occasionally reflects request

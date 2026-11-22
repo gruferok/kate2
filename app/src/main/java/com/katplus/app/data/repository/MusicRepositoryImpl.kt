@@ -104,7 +104,13 @@ class MusicRepositoryImpl @Inject constructor(
         // FALLBACK: root-only paths that read VK app's prefs. Skipped
         // entirely when the user disables root fallback in settings — in
         // that case a dead token means manual re-auth is needed.
-        if (refreshed == null && appSettings.useRootFallback.value) {
+        //
+        // F-A6 (review 1_V14): ALSO skipped when the session holds no token at
+        // all. With an empty session the primary path never ran, and the root
+        // path's setTokens would RESURRECT/CREATE a session with no user action
+        // (desktop equivalent is closed by TryStoreRefreshed's guard). Root may
+        // only recover a session that still exists.
+        if (refreshed == null && appSettings.useRootFallback.value && !currentToken.isNullOrBlank()) {
             appLogger.w(TAG, "in-app refresh paths failed, trying VK prefs (root)")
             val previousCreatedMs = userSession.getTokenCreatedAt()
             val first = tokenRefresher.refreshFromOfficialApp(forceVkLaunch = false)
@@ -148,6 +154,14 @@ class MusicRepositoryImpl @Inject constructor(
             // a token the user just typed in.
             if (overrideToken != null) {
                 appLogger.w(TAG, "Override token invalid: ${e.message}")
+                return null
+            }
+            // F-A6 (review 1_V14): an EMPTY session must not trigger a refresh
+            // at all — silentRefresh's root fallback used to resurrect/build a
+            // session without any user action. Same guard in
+            // performNativeRequestOrThrow.
+            if (usedToken.isNullOrBlank()) {
+                appLogger.w(TAG, "Token invalid for $method with empty session token — no refresh without a session")
                 return null
             }
             appLogger.w(TAG, "Token invalid for $method, attempting silent refresh")
@@ -211,6 +225,12 @@ class MusicRepositoryImpl @Inject constructor(
         return try {
             doNativeRequestWithRetry(method, params, overrideToken = null)
         } catch (e: VkApiError.TokenInvalid) {
+            // F-A6 (review 1_V14): see performNativeRequest — an empty session
+            // must not trigger a refresh (root fallback could resurrect it).
+            if (usedToken.isNullOrBlank()) {
+                appLogger.w(TAG, "Token invalid for $method with empty session token — no refresh without a session")
+                return null
+            }
             appLogger.w(TAG, "Token invalid for $method, attempting silent refresh")
             when (val outcome = refreshCoordinator.refreshOnce(usedToken.orEmpty())) {
                 is com.katplus.app.data.session.RefreshOutcome.Success -> {
@@ -272,7 +292,8 @@ class MusicRepositoryImpl @Inject constructor(
                 if (!VkRetryPolicy.shouldRetry(method, e, attempt, maxAttempts)) throw e
                 lastIo = e
             }
-            // Backoff before retry: 600ms, 1.4s
+            // Backoff before retry (F-A7: comment now matches the math):
+            // attempt=1 → 400 + 200*2 = 800ms; attempt=2 → 400 + 200*4 = 1.2s.
             if (attempt < maxAttempts) {
                 delay(400L + 200L * (1 shl attempt))
             }

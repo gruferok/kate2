@@ -22,9 +22,36 @@ object SessionTokens {
      * True when the incoming token belongs to a different account than the one
      * currently stored. `null`/blank on either side is "unknown", not a change:
      * the refresh path legitimately passes the current id through.
+     *
+     * F-A3 (review 1_V14): "0" is ALSO "unknown", not a real VK id — every VK
+     * user id starts at 1. Callers that fail to parse `user_id` from a login /
+     * token response used to persist "0", and a later write with a real id then
+     * looked like an account change: the stored rotator was wiped and
+     * `resolveExchangeToken` dropped a freshly rotated one. The desktop treats
+     * "0" as unknown (VkApiClient/TryStoreRefreshed) — this mirrors it.
      */
-    fun isAccountChanged(storedUserId: String?, newUserId: String?): Boolean =
-        !newUserId.isNullOrBlank() && !storedUserId.isNullOrBlank() && storedUserId != newUserId
+    fun isAccountChanged(storedUserId: String?, newUserId: String?): Boolean {
+        val stored = normalizeUserId(storedUserId)
+        val new = normalizeUserId(newUserId)
+        return stored != null && new != null && stored != new
+    }
+
+    /** Sentinel some write paths produce when `user_id` is missing from a response. */
+    const val UNKNOWN_USER_ID = "0"
+
+    /**
+     * The only form of a user id that may be persisted. `0`/negative = the
+     * response carried no `user_id` → return null ("unknown"), never the
+     * sentinel string. F-A1/F-A2 (review 1_V14): writing "0" made
+     * [isAccountChanged] treat a later real id as an account switch and wipe
+     * the rotator. VK ids start at 1, so `> 0` is exactly "parsed a real id".
+     */
+    fun normalizeUserId(userId: Long): String? =
+        if (userId > 0) userId.toString() else null
+
+    /** Same as [normalizeUserId] for callers holding the id as a string. */
+    fun normalizeUserId(userId: String?): String? =
+        userId?.takeIf { it.isNotBlank() && it != UNKNOWN_USER_ID }
 
     /**
      * What the exchange-token slot must hold after the write.

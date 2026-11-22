@@ -149,22 +149,37 @@ public sealed class VkAuthClient
                 // of the legacy FCM-receipt dance.
                 var exchange = Str(root, "exchange_token") ?? Str(root, "webview_refresh_token");
                 var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                // Only reuse a rotator when both account IDs are known and equal.
-                // An unknown ID must not allow another account's token to survive.
                 _session.Update(s =>
                 {
-                    var sameAccount = userId > 0 && s.UserId == userId.ToString();
-                    var resolvedExchange = !string.IsNullOrWhiteSpace(exchange)
-                        ? exchange : sameAccount ? s.ExchangeToken : null;
+                    // Mirror of Android SessionTokens.isAccountChanged: a
+                    // change of account means BOTH ids are known and different.
+                    // An unknown id (absent / 0) is "unknown", not a change —
+                    // wiping the exchange rotator for the same live account is
+                    // the K-05 bug that demoted every later refresh to the
+                    // flaky FCM-receipt path and ended in "user must re-auth".
+                    var storedKnown = long.TryParse(s.UserId, System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out var storedId) && storedId > 0;
+                    var accountChanged = storedKnown && userId > 0 && storedId != userId;
+
+                    // SessionTokens.resolveExchangeToken: a non-blank incoming
+                    // rotator always wins (it was just rotated); on an account
+                    // change the old one must not survive; otherwise keep it.
                     s.AccessToken = token;
-                    s.UserId = userId.ToString();
+                    // "0" means "not provided" — overwriting a good id with it
+                    // made the next refresh look like an account change.
+                    s.UserId = userId > 0 ? userId.ToString() : null;
                     s.TokenCreatedAtMs = now;
-                    s.ExchangeToken = resolvedExchange;
-                    s.GcmAid = null;
-                    s.GcmSecurityToken = null;
-                    s.GcmReceipt = null;
-                    s.GcmReceiptCreatedAtMs = 0;
-                    s.UserName = null;
+                    s.ExchangeToken = !string.IsNullOrWhiteSpace(exchange)
+                        ? exchange : accountChanged ? null : s.ExchangeToken;
+                    if (accountChanged)
+                    {
+                        // The old account's refresh material must not survive.
+                        s.GcmAid = null;
+                        s.GcmSecurityToken = null;
+                        s.GcmReceipt = null;
+                        s.GcmReceiptCreatedAtMs = 0;
+                        s.UserName = null;
+                    }
                 });
                 _log.I(Tag, $"login: success userId={userId} expires={expires}s exchange={(exchange?.Length ?? 0) > 0}");
                 return new LoginOutcome.Success(token, userId, expires);

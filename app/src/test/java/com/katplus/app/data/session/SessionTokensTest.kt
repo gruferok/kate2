@@ -50,4 +50,57 @@ class SessionTokensTest {
     fun nothingStored_staysNull() {
         assertNull(SessionTokens.resolveExchangeToken(null, null, accountChanged = false))
     }
+
+    /** F-A1/A2/A3 (review 1_V14): "0" is "unknown", never a real VK id. */
+    @Test
+    fun zeroUserId_isUnknown_notAnAccount() {
+        // A pasted/rotated token whose response lacked user_id must not look
+        // like an account switch on the next write with a real id.
+        assertFalse(SessionTokens.isAccountChanged("0", "123"))
+        assertFalse(SessionTokens.isAccountChanged("123", "0"))
+        assertFalse(SessionTokens.isAccountChanged("0", "0"))
+        assertFalse(SessionTokens.isAccountChanged("0", null))
+        assertFalse(SessionTokens.isAccountChanged(null, "0"))
+        // Real ids still compare normally around the sentinel.
+        assertTrue(SessionTokens.isAccountChanged("1", "2"))
+        // The rotator merge follows the same decision: no change → keep.
+        assertEquals("EX1", SessionTokens.resolveExchangeToken("EX1", null,
+            accountChanged = SessionTokens.isAccountChanged("0", "123")))
+    }
+
+    @Test
+    fun normalizeUserId_neverPersistsZero() {
+        // Long form: the write sites (login response, root-prefs snapshot).
+        assertNull(SessionTokens.normalizeUserId(0L))
+        assertNull(SessionTokens.normalizeUserId(-1L))
+        assertEquals("123", SessionTokens.normalizeUserId(123L))
+        // String form: legacy/pre-existing values.
+        assertNull(SessionTokens.normalizeUserId(null))
+        assertNull(SessionTokens.normalizeUserId(""))
+        assertNull(SessionTokens.normalizeUserId("   "))
+        assertNull(SessionTokens.normalizeUserId("0"))
+        assertEquals("123", SessionTokens.normalizeUserId("123"))
+    }
+
+    /**
+     * The desktop's VkAuthClient.ParseResponse now follows exactly this
+     * decision table (pinned in VkAuthLoginParseTests.cs on the C# side):
+     * an unknown/blank id on either side is NOT a change of account, and the
+     * rotator merge has the three branches below. Both platforms must stay in
+     * lockstep — a divergence here is the K-05 class of bug.
+     */
+    @Test
+    fun desktop_mirror_decision_table() {
+        assertFalse(SessionTokens.isAccountChanged("   ", "5"))
+        assertFalse(SessionTokens.isAccountChanged("5", "   "))
+        assertFalse(SessionTokens.isAccountChanged("5", "5"))
+        assertTrue(SessionTokens.isAccountChanged("5", "7"))
+
+        assertEquals("ex1", SessionTokens.resolveExchangeToken("ex1", "", accountChanged = false))
+        assertEquals("ex1", SessionTokens.resolveExchangeToken("ex1", null, accountChanged = false))
+        assertEquals("ex2", SessionTokens.resolveExchangeToken("ex1", "ex2", accountChanged = false))
+        assertEquals("ex2", SessionTokens.resolveExchangeToken("ex1", "ex2", accountChanged = true))
+        assertNull(SessionTokens.resolveExchangeToken("ex1", "", accountChanged = true))
+        assertNull(SessionTokens.resolveExchangeToken(null, null, accountChanged = false))
+    }
 }

@@ -57,6 +57,7 @@ PROD=(
     app/src/main/java/com/katplus/app/data/session/VkAuthRefreshClient.kt
     app/src/main/java/com/katplus/app/data/session/RefreshHttpStatus.kt
     app/src/main/java/com/katplus/app/data/session/SessionTokens.kt
+    app/src/main/java/com/katplus/app/data/session/LoginErrorRules.kt
     app/src/main/java/com/katplus/app/data/session/SilentRefreshCoordinator.kt
     app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt
     app/src/main/java/com/katplus/app/data/storage/Mp3Encoder.kt
@@ -83,6 +84,7 @@ TESTS=(
     app/src/test/java/com/katplus/app/data/repository/VkRetryPolicyTest.kt
     rev/tools/jvm/VkAuthRefreshClientHarnessTest.kt
     app/src/test/java/com/katplus/app/data/session/SessionTokensTest.kt
+    app/src/test/java/com/katplus/app/data/session/LoginErrorRulesTest.kt
     app/src/test/java/com/katplus/app/data/session/SilentRefreshCoordinatorTest.kt
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
@@ -104,6 +106,7 @@ TEST_CLASSES=(
     com.katplus.app.data.repository.VkRetryPolicyTest
     com.katplus.app.data.session.VkAuthRefreshClientHarnessTest
     com.katplus.app.data.session.SessionTokensTest
+    com.katplus.app.data.session.LoginErrorRulesTest
     com.katplus.app.data.session.SilentRefreshCoordinatorTest
     com.katplus.app.data.storage.LibraryLayoutTest
     com.katplus.app.service.MediaCommandBusTest
