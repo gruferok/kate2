@@ -167,15 +167,31 @@ public sealed class VkApiClient
                         _log.W(Tag, "token refresh hit a network failure; keeping session");
                         throw new IOException($"token refresh timed out or failed on the network for {method}");
                     default:
-                        _log.E(Tag, "token refresh failed; user must re-auth");
-                        AuthRequired?.Invoke();
-                        throw new VkAuthRequiredException();
+                        // The refresh paths are exhausted (e.g. an old session
+                        // has no exchange rotator and is past the receipt
+                        // window). VK answers error 5 PER METHOD for tokens
+                        // that merely lack access to that method, so before
+                        // claiming the session died, confirm the token is dead
+                        // for base methods too.
+                        if (await TokenIsReallyDeadAsync(ct).ConfigureAwait(false))
+                        {
+                            _log.E(Tag, "token refresh failed and the token is dead; user must re-auth");
+                            AuthRequired?.Invoke();
+                            throw new VkAuthRequiredException();
+                        }
+                        throw; // method-scoped error 5: surface it, keep the session
                 }
             }
             catch (VkTokenInvalidException)
             {
-                AuthRequired?.Invoke();
-                throw new VkAuthRequiredException();
+                // Refreshed once already and this method still answers error 5:
+                // same rule — only a dead token for base methods may kick.
+                if (await TokenIsReallyDeadAsync(ct).ConfigureAwait(false))
+                {
+                    AuthRequired?.Invoke();
+                    throw new VkAuthRequiredException();
+                }
+                throw;
             }
             catch (VkCaptchaException cap) when (CaptchaSolver != null && captchaRounds < 2)
             {
@@ -266,6 +282,40 @@ public sealed class VkApiClient
         finally
         {
             _refreshGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Last-resort check before declaring the session dead. VK answers error 5
+    /// PER METHOD: a token can be perfectly alive for users.get / audio.get and
+    /// still get "authorization failed" from one specific method (no access, or
+    /// a request the method rejects). ANY answer other than error 5 from a base
+    /// method — including other errors — proves the token is alive; a network
+    /// failure proves nothing at all. Only a confirmed error 5 here may route
+    /// the user to the login screen; a failed start must never destroy a
+    /// working session (the file on disk is only cleared by explicit Logout).
+    /// </summary>
+    private async Task<bool> TokenIsReallyDeadAsync(CancellationToken ct)
+    {
+        try
+        {
+            await CallWithRetryAsync("users.get", new Dictionary<string, string>(), _session.Current.AccessToken, ct)
+                .ConfigureAwait(false);
+            _log.W(Tag, "users.get still answers with this token: the error 5 was method-scoped, keeping session");
+            return false;
+        }
+        catch (VkTokenInvalidException)
+        {
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            _log.W(Tag, $"liveness probe failed ({e.GetType().Name}); keeping the session");
+            return false;
         }
     }
 
