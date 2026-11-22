@@ -206,6 +206,31 @@ public class VkAuthClientTests
         Assert.True(session.Current.TokenCreatedAtMs > 0);
     }
 
+    [Theory]
+    [InlineData(null, "old-exchange")]
+    [InlineData("", "old-exchange")]
+    [InlineData("   ", "old-exchange")]
+    [InlineData("new-exchange", "new-exchange")]
+    public void Same_account_login_preserves_or_rotates_exchange(string? incoming, string expected)
+    {
+        var (auth, session) = Make();
+        session.Update(s => { s.UserId = "777"; s.ExchangeToken = "old-exchange"; });
+        var field = incoming == null ? "" : ",\"exchange_token\":\"" + incoming + "\"";
+        Assert.IsType<LoginOutcome.Success>(auth.ParseResponse("{\"access_token\":\"new\",\"user_id\":777" + field + "}"));
+        Assert.Equal(expected, session.Current.ExchangeToken);
+    }
+
+    [Theory]
+    [InlineData(778)]
+    [InlineData(0)]
+    public void Different_or_unknown_account_does_not_inherit_exchange(long userId)
+    {
+        var (auth, session) = Make();
+        session.Update(s => { s.UserId = "777"; s.ExchangeToken = "old-exchange"; });
+        Assert.IsType<LoginOutcome.Success>(auth.ParseResponse($"{{\"access_token\":\"new\",\"user_id\":{userId}}}"));
+        Assert.Null(session.Current.ExchangeToken);
+    }
+
     [Fact]
     public void Two_factor_and_captcha_and_bad_password()
     {

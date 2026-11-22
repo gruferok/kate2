@@ -78,14 +78,13 @@ public sealed class VkTokenRefresher : ITokenRefresher
             // full network answer the session is NOT provably dead, so the
             // caller must keep the user logged in and retry later.
             var sawNetwork = false;
-            var sawRejection = false;
 
             var s = _session.Current;
             if (!string.IsNullOrEmpty(s.ExchangeToken))
             {
                 var viaExchange = await RefreshViaExchangeAsync(s.ExchangeToken, s.AccessToken, ct).ConfigureAwait(false);
                 if (viaExchange == PathResult.Ok) return RefreshResult.Success;
-                if (viaExchange == PathResult.NetworkFailed) sawNetwork = true; else sawRejection = true;
+                if (viaExchange == PathResult.NetworkFailed) sawNetwork = true;
                 // Logout or a new login landed mid-request: don't run Google
                 // checkins for (and write receipts into) a session that's gone.
                 if (Superseded(s.AccessToken))
@@ -109,7 +108,7 @@ public sealed class VkTokenRefresher : ITokenRefresher
 
             var first = await RefreshViaReceiptAsync(s.AccessToken, forceFreshReceipt: false, ct).ConfigureAwait(false);
             if (first == PathResult.Ok) return RefreshResult.Success;
-            if (first == PathResult.NetworkFailed) sawNetwork = true; else sawRejection = true;
+            if (first == PathResult.NetworkFailed) sawNetwork = true;
             if (Superseded(s.AccessToken))
                 return _session.Current.HasToken ? RefreshResult.Success : RefreshResult.AuthRejected;
             // Most common failure: a receipt Google invalidated server-side.
@@ -117,7 +116,7 @@ public sealed class VkTokenRefresher : ITokenRefresher
             ClearReceipt();
             var second = await RefreshViaReceiptAsync(s.AccessToken, forceFreshReceipt: true, ct).ConfigureAwait(false);
             if (second == PathResult.Ok) return RefreshResult.Success;
-            if (second == PathResult.NetworkFailed) sawNetwork = true; else sawRejection = true;
+            if (second == PathResult.NetworkFailed) sawNetwork = true;
             if (Superseded(s.AccessToken) && _session.Current.HasToken) return RefreshResult.Success;
 
             return sawNetwork ? RefreshResult.TransientFailure : RefreshResult.AuthRejected;
@@ -190,6 +189,8 @@ public sealed class VkTokenRefresher : ITokenRefresher
         try
         {
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if ((int)resp.StatusCode >= 500 || (int)resp.StatusCode == 408 || (int)resp.StatusCode == 429)
+                return PathResult.NetworkFailed;
             var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(body)) return PathResult.NetworkFailed;
             using var doc = JsonDocument.Parse(body);
@@ -220,7 +221,7 @@ public sealed class VkTokenRefresher : ITokenRefresher
                     s.AccessToken = access;
                     if (userId > 0) s.UserId = userId.ToString();
                     s.TokenCreatedAtMs = now;
-                    if (!string.IsNullOrEmpty(exchange)) s.ExchangeToken = exchange;
+                    if (!string.IsNullOrWhiteSpace(exchange)) s.ExchangeToken = exchange;
                 }))
                 return PathResult.VkRejected; // store discarded (superseded) — caller re-reads the session
             _log.I(Tag, $"auth.refreshTokens ok rotatedExchange={exchange != null}");
@@ -256,6 +257,8 @@ public sealed class VkTokenRefresher : ITokenRefresher
         try
         {
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if ((int)resp.StatusCode >= 500 || (int)resp.StatusCode == 408 || (int)resp.StatusCode == 429)
+                return PathResult.NetworkFailed;
             var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(body)) return PathResult.NetworkFailed;
             using var doc = JsonDocument.Parse(body);

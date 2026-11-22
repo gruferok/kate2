@@ -45,6 +45,7 @@
 
   <ItemGroup>
     <Resource Include="Assets\emo.ico" />
+    <Resource Include="Assets\emo_logo.jpg" />
   </ItemGroup>
 
 </Project>

@@ -121,27 +121,8 @@ class MusicRepositoryImpl @Inject constructor(
         return if (refreshed != null) {
             com.katplus.app.data.session.RefreshOutcome.Success
         } else {
-            classifyRefreshFailures(errors)
+            com.katplus.app.data.session.classifyRefreshFailures(errors)
         }
-    }
-
-    /**
-     * Network trouble anywhere in the chain beats any "could not refresh"
-     * verdict: a timeout is not an authorization failure, and treating it as
-     * one is exactly the regression that kicked users to the login screen at
-     * startup with a still-valid session file.
-     */
-    private fun classifyRefreshFailures(errors: List<Throwable?>): com.katplus.app.data.session.RefreshOutcome {
-        val network = errors.firstOrNull { e ->
-            e != null && generateSequence(e) { it.cause }.any {
-                it is java.io.IOException || it is InterruptedException
-            }
-        }
-        if (network != null) return com.katplus.app.data.session.RefreshOutcome.Transient(network)
-        val first = errors.filterNotNull().firstOrNull()
-        return com.katplus.app.data.session.RefreshOutcome.AuthRejected(
-            first?.message ?: "no refresh path produced a token"
-        )
     }
 
     // K-04: request assembly and the VK `sig` live in [VkApiRequest] —

@@ -41,15 +41,38 @@ public class AuthSessionHotfixTests
         return (api, handler, session);
     }
 
+    // Hold every stale request until all five have reached the transport.
+    // Otherwise synchronous fake responses can make Task.WhenAll run serially.
+    private sealed class BurstHandler : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource<bool> _allOldRequests = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _oldRequests;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = await request.Content!.ReadAsStringAsync(ct);
+            var token = FakeHandler.ParseForm(body)["access_token"];
+            if (token == "old")
+            {
+                if (Interlocked.Increment(ref _oldRequests) == 5) _allOldRequests.TrySetResult(true);
+                await _allOldRequests.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                return FakeHandler.Json(Error5);
+            }
+            return FakeHandler.Json(OkResponse);
+        }
+    }
+
     private static int RefreshCalls(FakeHandler handler) =>
         handler.Requests.Count(r => r.Request.RequestUri!.AbsolutePath.EndsWith("auth.refreshTokens"));
 
     [Theory]
+    [InlineData("{\"response\":{\"success\":[{\"user_id\":5,\"access_token\":\"fresh\",\"exchange_token\":\"   \"}],\"errors\":[]}}", "ex1")]
     [InlineData(RefreshNoRotation, "ex1")]  // no rotation → the rotator must survive
     [InlineData(RefreshWithRotation, "ex2")] // rotation → the new rotator must be stored
     public async Task Parallel_error5_burst_single_flight_refresh_keeps_user_logged_in(string refreshJson, string expectedExchange)
     {
-        var (api, handler, session) = MakeBurst();
+        var session = new InMemorySessionStore();
+        session.Update(s => { s.AccessToken = "old"; s.ExchangeToken = "ex1"; s.UserId = "5"; s.TokenCreatedAtMs = 1; });
+        var api = new VkApiClient(new HttpClient(new BurstHandler()), session, Device, NullLog.Instance) { Delay = NoDelay.Instance };
         var refreshHandler = new FakeHandler((_, _) => FakeHandler.Json(refreshJson));
         var refresher = new VkTokenRefresher(new HttpClient(refreshHandler), session, Device, NullLog.Instance);
         api.Refresher = refresher;
@@ -70,6 +93,22 @@ public class AuthSessionHotfixTests
         Assert.Equal("fresh", session.Current.AccessToken);
         Assert.Equal("5", session.Current.UserId);
         Assert.Equal(0, authRequired);
+    }
+
+    [Theory]
+    [InlineData(503)]
+    [InlineData(429)]
+    public async Task Refresh_server_error_is_transient_even_with_json_body(int status)
+    {
+        var session = new InMemorySessionStore();
+        session.Update(s => { s.AccessToken = "old"; s.ExchangeToken = "ex1"; s.TokenCreatedAtMs = 1; });
+        var handler = new FakeHandler((_, _) => new HttpResponseMessage((HttpStatusCode)status)
+        {
+            Content = new StringContent("{\"error\":{\"error_code\":5}}")
+        });
+        var refresher = new VkTokenRefresher(new HttpClient(handler), session, Device, NullLog.Instance);
+        Assert.Equal(RefreshResult.TransientFailure, await refresher.RefreshAsync(default));
+        Assert.Equal("ex1", session.Current.ExchangeToken);
     }
 
     [Fact]

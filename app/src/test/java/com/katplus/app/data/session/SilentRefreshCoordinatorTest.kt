@@ -23,6 +23,26 @@ import org.junit.Test
  */
 class SilentRefreshCoordinatorTest {
 
+    @Test
+    fun refreshNetworkErrorsRemainTransientAndRetryable() = runBlocking {
+        for (failure in listOf(java.net.SocketTimeoutException("timeout"),
+            try { throwOnTransientHttpStatus(503); error("expected IOException") }
+            catch (e: java.io.IOException) { e })) {
+            var now = 0L
+            var attempts = 0
+            val coordinator = SilentRefreshCoordinator(
+                currentToken = { "old" }, nowMs = { now },
+                doRefresh = { attempts++; throw failure }
+            )
+            assertTrue(coordinator.refreshOnce("old") is RefreshOutcome.Transient)
+            assertTrue(coordinator.refreshOnce("old") is RefreshOutcome.Transient)
+            assertEquals(1, attempts)
+            now = 5001
+            assertTrue(coordinator.refreshOnce("old") is RefreshOutcome.Transient)
+            assertEquals(2, attempts)
+        }
+    }
+
     /** Map-backed stand-in for `UserSession` using the real write rules. */
     private class FakeSession {
         @Volatile var accessToken: String? = "T0"

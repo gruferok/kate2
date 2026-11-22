@@ -16,6 +16,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import java.security.SecureRandom
 import java.util.zip.GZIPOutputStream
 import javax.inject.Inject
@@ -55,8 +57,8 @@ class VkAuthRefreshClient @Inject constructor(
 
     /**
      * Attempts to swap an expired token for a fresh one without any UI.
-     * Returns the new token on success, null on failure (caller should fall
-     * back to a prompt or to the prefs-reading path).
+     * Returns a success or failure result. Transport failures are preserved as
+     * IOExceptions so callers do not mistake them for authorization rejection.
      *
      * [oldToken] must be the token the FAILED request actually carried, not a
      * re-read of the session after the failure.
@@ -117,6 +119,8 @@ class VkAuthRefreshClient @Inject constructor(
                 if (attempt2 != null) return@withContext Result.success(attempt2)
 
                 Result.failure<TokenSnapshot>(IllegalStateException("auth.refreshToken не вернул новый токен после reissue receipt"))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 appLogger.e(TAG, "refresh failed", e)
                 Result.failure(e)
@@ -127,8 +131,8 @@ class VkAuthRefreshClient @Inject constructor(
     /**
      * Calls `auth.refreshTokens` (plural — note the trailing s) the way the
      * stock VK app does in `xsna/ay50.java`. Pre-conditions: we have a stored
-     * exchange_token from the original login. Returns null on any failure;
-     * caller falls through to the FCM receipt path.
+     * exchange_token from the original login. Returns null on rejection;
+     * transport errors propagate as IOException to preserve the session.
      */
     private fun doRefreshTokens(exchangeToken: String): TokenSnapshot? {
         // Sign exactly like MusicRepositoryImpl: MD5(/method/<m>?<sorted>&secret).
@@ -157,6 +161,7 @@ class VkAuthRefreshClient @Inject constructor(
             .build()
         return try {
             okHttpClient.newCall(req).execute().use { resp ->
+                throwOnTransientHttpStatus(resp.code)
                 val body = resp.body?.string()
                 if (body.isNullOrBlank()) {
                     appLogger.w(TAG, "auth.refreshTokens empty body http=${resp.code}")
@@ -192,8 +197,12 @@ class VkAuthRefreshClient @Inject constructor(
                 appLogger.i(TAG, "auth.refreshTokens ok userId=$userId rotatedExchange=${newExchange != null}")
                 TokenSnapshot(newAccess, userId, createdMs)
             }
+        } catch (e: IOException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            appLogger.w(TAG, "auth.refreshTokens network failure", e)
+            appLogger.w(TAG, "auth.refreshTokens failed", e)
             null
         }
     }
@@ -219,7 +228,7 @@ class VkAuthRefreshClient @Inject constructor(
 
     /**
      * Single end-to-end attempt: ensure (or refresh) receipt, then call
-     * auth.refreshToken. Returns the new TokenSnapshot or null on any failure.
+     * auth.refreshToken. Returns a TokenSnapshot or null on rejection; transport errors propagate.
      * Errors are logged via [appLogger] so we have a paper trail in logs.txt.
      */
     private fun doRefresh(oldToken: String, forceFreshReceipt: Boolean): TokenSnapshot? {
@@ -316,6 +325,7 @@ class VkAuthRefreshClient @Inject constructor(
             .build()
         return try {
             okHttpClient.newCall(request).execute().use { resp ->
+                throwOnTransientHttpStatus(resp.code)
                 if (!resp.isSuccessful) {
                     appLogger.w(TAG, "checkin HTTP ${resp.code}")
                     return@use null
@@ -323,6 +333,10 @@ class VkAuthRefreshClient @Inject constructor(
                 val body = resp.body?.bytes() ?: return@use null
                 parseCheckinResponse(body)
             }
+        } catch (e: IOException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "checkin failed: ${e.javaClass.simpleName}: ${e.message}")
             null
@@ -372,6 +386,7 @@ class VkAuthRefreshClient @Inject constructor(
 
         return try {
             okHttpClient.newCall(request).execute().use { resp ->
+                throwOnTransientHttpStatus(resp.code)
                 val body = resp.body?.string()
                 if (body == null) {
                     appLogger.w(TAG, "register3 empty body")
@@ -392,6 +407,10 @@ class VkAuthRefreshClient @Inject constructor(
                 else if (body.startsWith("token=")) body.removePrefix("token=").trim()
                 else null
             }
+        } catch (e: IOException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "register3 failed: ${e.javaClass.simpleName}: ${e.message}")
             null
@@ -420,6 +439,7 @@ class VkAuthRefreshClient @Inject constructor(
             .build()
         return try {
             okHttpClient.newCall(request).execute().use { resp ->
+                throwOnTransientHttpStatus(resp.code)
                 val body = resp.body?.string()
                 if (body.isNullOrBlank()) {
                     appLogger.w(TAG, "auth.refreshToken empty body, http=${resp.code}")
@@ -436,8 +456,12 @@ class VkAuthRefreshClient @Inject constructor(
                 val token = obj?.getAsJsonObject("response")?.get("token")?.asString
                 RefreshCallResult(token, null)
             }
+        } catch (e: IOException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            appLogger.w(TAG, "auth.refreshToken network failure", e)
+            appLogger.w(TAG, "auth.refreshToken failed", e)
             RefreshCallResult(null, null)
         }
     }
