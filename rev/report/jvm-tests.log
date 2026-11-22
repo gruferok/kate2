@@ -1,14 +1,14 @@
-JVM test harness — 2026-11-22T00:27:30Z
+JVM test harness — 2026-11-22T01:09:41Z
 kotlinc: info: kotlinc-jvm 2.4.21 (JRE 21.0.8+9-LTS)
 java   : openjdk version "21.0.8" 2025-07-15 LTS
-module : 841b79a
+module : ab328b1
 
 == 1/4 local dependencies
   coroutines: kotlinx-coroutines-core-jvm.jar (1512 KiB, copied unmodified)
   provenance -> /home/user/kate2/rev/tools/jvm/libs/PROVENANCE.txt
 
-== 2/4 compiling 31 production files + 18 test classes
-  ok: 226 classes
+== 2/4 compiling 32 production files + 19 test classes
+  ok: 229 classes
 
 == 3/4 gson compat vs gson's own tokenizer
 gson compat self-test: checks=78 differences=0
@@ -88,7 +88,13 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SessionTokensTest.blankIncoming_keepsStoredRotator
   PASS  SessionTokensTest.desktop_mirror_decision_table
   PASS  SessionTokensTest.nonBlankIncoming_wins
+  PASS  SessionTokensTest.normalizeUserId_neverPersistsZero
   PASS  SessionTokensTest.nothingStored_staysNull
+  PASS  SessionTokensTest.zeroUserId_isUnknown_notAnAccount
+  PASS  LoginErrorRulesTest.anythingElse_isBlocked
+  PASS  LoginErrorRulesTest.codeBranchWins_overIncorrectSubstring
+  PASS  LoginErrorRulesTest.wrongOtpCode_isWrongCode_notWrongPassword
+  PASS  LoginErrorRulesTest.wrongPassword_isWrongCredentials
   PASS  SilentRefreshCoordinatorTest.fatalRejection_failFastForSameToken_newTokenGetsItsOwnAttempt
   PASS  SilentRefreshCoordinatorTest.parallelStartupRequests_singleFlightRefresh_keepsExchange_andStaysLoggedIn
   PASS  SilentRefreshCoordinatorTest.refreshNetworkErrorsRemainTransientAndRetryable
@@ -161,7 +167,7 @@ RESULT: MATCHES REAL GSON TOKENIZER
   PASS  SyncCryptoTest.proofs_matchDocVector
   PASS  SyncCryptoTest.salt_isOrderedByIdButNoncesKeepRoleOrder
 
-passed=145 failed=0
+passed=151 failed=0
 RESULT: OK
 
 == summary

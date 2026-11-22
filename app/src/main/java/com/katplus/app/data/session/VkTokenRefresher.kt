@@ -64,7 +64,9 @@ class VkTokenRefresher @Inject constructor(
 
                 userSession.setTokens(
                     accessToken = snapshot.accessToken,
-                    userId = snapshot.userId.toString(),
+                    // F-A2 (review 1_V14): a parse that yields 0 must stay
+                    // "unknown" (null), not "0" — see F-A1/SessionTokens.
+                    userId = SessionTokens.normalizeUserId(snapshot.userId),
                     createdAtMs = snapshot.createdMs
                 )
                 // Don't log createdMs in release — combined with the userId
