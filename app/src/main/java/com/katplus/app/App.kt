@@ -79,6 +79,7 @@ class App : Application(), Configuration.Provider, ImageLoaderFactory {
     lateinit var lanSync: com.katplus.app.sync.LanSyncManager
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val debounceLock = Any()
     private var debounceJob: Job? = null
     private val autoShipExcludedTags = setOf(
         "RemoteLogShipper", "GDriveAuth", "GDriveClient", "RemoteConfigPoller", "UploadWorker"
@@ -108,11 +109,13 @@ class App : Application(), Configuration.Provider, ImageLoaderFactory {
         // closed without disabling logging from those modules.
         logger.onError = { tag, _, _ ->
             if (tag !in autoShipExcludedTags) {
-                debounceJob?.cancel()
-                debounceJob = appScope.launch {
-                    delay(30_000L)
-                    if (appSettings.gdriveAutoShipEnabled.value) {
-                        remoteLogShipper.ship()
+                synchronized(debounceLock) {
+                    debounceJob?.cancel()
+                    debounceJob = appScope.launch {
+                        delay(30_000L)
+                        if (appSettings.gdriveAutoShipEnabled.value) {
+                            remoteLogShipper.ship()
+                        }
                     }
                 }
             }
@@ -284,17 +287,17 @@ class App : Application(), Configuration.Provider, ImageLoaderFactory {
                 } else {
                     logger.i("App", "storageMigration: skipping — no MANAGE_EXTERNAL_STORAGE yet")
                 }
+                // LAST in the chain, and deliberately so: it re-encodes real audio
+                // and is by far the slowest pass. Everything above must have
+                // finished settling localFilePath first, or we would convert files
+                // that are about to be moved. Resumable — a partial sweep just
+                // continues on the next launch — so a long library is fine.
+                runCatching { storageMigration.convertLibraryToMp3Once() }
+                    .onSuccess { logger.i("App", "mp3 conversion: $it") }
+                    .onFailure { logger.w("App", "convertLibraryToMp3Once failed", it) }
             } finally {
                 migrationAttemptInFlight = false
             }
-            // LAST in the chain, and deliberately so: it re-encodes real audio
-            // and is by far the slowest pass. Everything above must have
-            // finished settling localFilePath first, or we would convert files
-            // that are about to be moved. Resumable — a partial sweep just
-            // continues on the next launch — so a long library is fine.
-            runCatching { storageMigration.convertLibraryToMp3Once() }
-                .onSuccess { logger.i("App", "mp3 conversion: $it") }
-                .onFailure { logger.w("App", "convertLibraryToMp3Once failed", it) }
         }
     }
 

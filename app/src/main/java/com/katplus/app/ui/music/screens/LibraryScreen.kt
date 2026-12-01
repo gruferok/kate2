@@ -62,6 +62,7 @@ import com.vkontakte.music.BuildConfig
 fun LibraryScreen(
     onNavigateDownloads: () -> Unit = {},
     onNavigateDevices: () -> Unit = {},
+    onLogout: () -> Unit = {},
     viewModel: MusicViewModel = sharedMusicViewModel()
 ) {
     val tracks by viewModel.libraryTracks.collectAsStateWithLifecycle()
@@ -271,6 +272,10 @@ fun LibraryScreen(
                 onOpenLogs = {
                     showSettings = false
                     showLogs = true
+                },
+                onLogout = {
+                    showSettings = false
+                    onLogout()
                 }
             )
         }
@@ -454,7 +459,8 @@ private fun formatExportDate(ms: Long): String =
 private fun SettingsDialog(
     viewModel: MusicViewModel,
     onDismiss: () -> Unit,
-    onOpenLogs: () -> Unit
+    onOpenLogs: () -> Unit,
+    onLogout: () -> Unit = {}
 ) {
     val useRoot by viewModel.useRootFallback.collectAsStateWithLifecycle()
     val gdriveAutoShip by viewModel.gdriveAutoShipEnabled.collectAsStateWithLifecycle()
@@ -482,6 +488,7 @@ private fun SettingsDialog(
     var showReportDialog by remember { mutableStateOf(false) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var showCacheAllConfirm by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
     // K-24: restore overwrites the database — always confirm first.
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var exportAtMs by remember { mutableStateOf(viewModel.exportTimestampMs()) }
@@ -1033,6 +1040,46 @@ private fun SettingsDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Аккаунт VK",
+                    color = White,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = { showLogoutConfirm = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.5f))
+                ) {
+                    Text("Выйти из аккаунта", color = Color(0xFFFF6B6B))
+                }
+                if (showLogoutConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { showLogoutConfirm = false },
+                        containerColor = Layer,
+                        title = { Text("Выйти из аккаунта?", color = White, fontWeight = FontWeight.Bold) },
+                        text = {
+                            Text(
+                                "Локально скачанные треки и понравившиеся останутся на устройстве.",
+                                color = Gray
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showLogoutConfirm = false
+                                onLogout()
+                            }) { Text("Выйти", color = Pink) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showLogoutConfirm = false }) {
+                                Text("Отмена", color = Gray)
+                            }
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
                 // Config hint
                 Text(
                     text = "Конфиг и лок-режим управляются файлом `EMO/${viewModel.deviceId}/config.json` на твоём Drive.",

@@ -31,6 +31,9 @@ interface LibraryTrackDao {
     @Query("DELETE FROM library_tracks")
     suspend fun clear()
 
+    @Query("DELETE FROM library_tracks WHERE trackId NOT LIKE 'local:%'")
+    suspend fun clearVkTracks()
+
     @Query("DELETE FROM library_tracks WHERE trackId = :trackId")
     suspend fun removeById(trackId: String)
 

@@ -19,8 +19,11 @@ import com.katplus.app.data.local.entity.TrackEntity
 import com.katplus.app.data.remote.NativeVkClient
 import com.katplus.app.data.remote.model.Friend
 import com.katplus.app.data.remote.model.TrackObject
+import com.katplus.app.data.session.LivenessProbeGate
 import com.katplus.app.data.session.RefreshOutcome
+import com.katplus.app.data.session.SessionTokens
 import com.katplus.app.data.session.SilentRefreshCoordinator
+import com.katplus.app.data.session.TokenInputParser
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.inject.Inject
@@ -76,6 +79,38 @@ class MusicRepositoryImpl @Inject constructor(
         currentToken = { userSession.getToken() },
         doRefresh = { usedToken -> silentRefresh(usedToken) }
     )
+
+    private val livenessProbeGate = LivenessProbeGate(
+        currentToken = { userSession.getToken() },
+        probeDead = { probeToken -> probeTokenIsDead(probeToken) }
+    )
+
+    private suspend fun probeTokenIsDead(probeToken: String): Boolean {
+        return try {
+            doNativeRequestWithRetry("users.get", emptyMap(), overrideToken = probeToken)
+            appLogger.w(TAG, "users.get answered for token — error 5 was method-scoped, keeping session")
+            false
+        } catch (e: VkApiError.TokenInvalid) {
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            appLogger.w(TAG, "users.get liveness probe failed (${e.javaClass.simpleName}); keeping session")
+            false
+        }
+    }
+
+    private suspend fun handleConfirmedRefreshRejection(usedToken: String, reason: String) {
+        val current = userSession.getToken()
+        if (!current.isNullOrBlank() && current != usedToken) {
+            return
+        }
+        val probeToken = current?.takeIf { it.isNotBlank() } ?: usedToken
+        if (livenessProbeGate.isTokenReallyDead(probeToken)) {
+            appLogger.e(TAG, "Token refresh failed and users.get rejected token; user must re-auth ($reason)")
+            userSession.notifyAuthRequired(probeToken)
+        }
+    }
 
     /**
      * One full refresh chain: `auth.refreshTokens`/`auth.refreshToken` inside
@@ -170,6 +205,9 @@ class MusicRepositoryImpl @Inject constructor(
                     appLogger.i(TAG, "Token refresh ok (path resolved by VkAuthRefreshClient)")
                     try {
                         doNativeRequestWithRetry(method, params, overrideToken = null)
+                    } catch (e2: VkApiError.TokenInvalid) {
+                        handleConfirmedRefreshRejection(usedToken.orEmpty(), "token invalid after refresh")
+                        null
                     } catch (e2: VkApiError) {
                         appLogger.e(TAG, "VK API $method failed after refresh", e2)
                         null
@@ -192,8 +230,23 @@ class MusicRepositoryImpl @Inject constructor(
                     null
                 }
                 is com.katplus.app.data.session.RefreshOutcome.AuthRejected -> {
-                    appLogger.e(TAG, "Token refresh failed; user must re-auth (${outcome.reason})")
-                    null
+                    val current = userSession.getToken()
+                    if (!current.isNullOrBlank() && current != usedToken) {
+                        try {
+                            doNativeRequestWithRetry(method, params, overrideToken = null)
+                        } catch (e2: VkApiError) {
+                            appLogger.e(TAG, "VK API $method failed after concurrent token change", e2)
+                            null
+                        } catch (e2: kotlinx.coroutines.CancellationException) {
+                            throw e2
+                        } catch (e2: Exception) {
+                            appLogger.e(TAG, "VK API $method I/O failure after concurrent token change", e2)
+                            null
+                        }
+                    } else {
+                        handleConfirmedRefreshRejection(usedToken.orEmpty(), outcome.reason)
+                        null
+                    }
                 }
             }
         } catch (e: VkApiError) {
@@ -236,7 +289,12 @@ class MusicRepositoryImpl @Inject constructor(
                 is com.katplus.app.data.session.RefreshOutcome.Success -> {
                     appLogger.i(TAG, "Token refresh ok ($method retry)")
                     // Let VkApiError.Other propagate from the retry attempt
-                    doNativeRequestWithRetry(method, params, overrideToken = null)
+                    try {
+                        doNativeRequestWithRetry(method, params, overrideToken = null)
+                    } catch (e2: VkApiError.TokenInvalid) {
+                        handleConfirmedRefreshRejection(usedToken.orEmpty(), "token invalid after refresh")
+                        null
+                    }
                 }
                 is com.katplus.app.data.session.RefreshOutcome.Transient -> {
                     appLogger.w(
@@ -247,8 +305,18 @@ class MusicRepositoryImpl @Inject constructor(
                     null
                 }
                 is com.katplus.app.data.session.RefreshOutcome.AuthRejected -> {
-                    appLogger.e(TAG, "Token refresh failed; user must re-auth (${outcome.reason})")
-                    null
+                    val current = userSession.getToken()
+                    if (!current.isNullOrBlank() && current != usedToken) {
+                        try {
+                            doNativeRequestWithRetry(method, params, overrideToken = null)
+                        } catch (e2: VkApiError.TokenInvalid) {
+                            handleConfirmedRefreshRejection(current, "token invalid after concurrent token change")
+                            null
+                        }
+                    } else {
+                        handleConfirmedRefreshRejection(usedToken.orEmpty(), outcome.reason)
+                        null
+                    }
                 }
             }
         }
@@ -376,21 +444,26 @@ class MusicRepositoryImpl @Inject constructor(
      * library path reads — so no second request and no new model.
      */
     override suspend fun verifyToken(token: String): String? {
+        val cleanToken = TokenInputParser.parse(token).accessToken
+        if (cleanToken.isBlank()) return null
         return try {
             val response = performNativeRequest(
                 "users.get",
                 emptyMap(),
-                overrideToken = token
+                overrideToken = cleanToken
             ) ?: return null
             val envelope = gson.fromJson(response, VkApiEnvelope::class.java)
             if (envelope?.error != null || envelope?.response == null) return null
-            val owner = gson.fromJson(response, UsersGetResponse::class.java)
-                ?.response?.firstOrNull()?.id?.toString()
+            val rawId = gson.fromJson(response, UsersGetResponse::class.java)
+                ?.response?.firstOrNull()?.id
+            val owner = SessionTokens.normalizeUserId(rawId ?: 0L)
             if (owner.isNullOrBlank()) {
                 appLogger.w(TAG, "verifyToken: users.get answered without an owner id")
                 return null
             }
             owner
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "verifyToken failed: ${e.message}")
             null
@@ -526,20 +599,54 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     @Volatile
-    private var cachedUserId: String? = null
+    private var cachedUserId: Pair<String, String>? = null
     private val userIdMutex = kotlinx.coroutines.sync.Mutex()
 
+    override suspend fun getTracksByIds(ids: List<String>): List<TrackObject> {
+        if (ids.isEmpty()) return emptyList()
+        val byId = trackDao.getTracksByIds(ids).associateBy { it.id }
+        return ids.mapNotNull { byId[it]?.toTrackObject() }
+    }
+
+    override suspend fun resetAuthState() {
+        cachedUserId = null
+        refreshCoordinator.reset()
+        livenessProbeGate.reset()
+    }
+
+    override suspend fun clearAccountState() {
+        resetAuthState()
+        pendingPlaylistOpDao.deleteAll()
+        libraryTrackDao.clearVkTracks()
+        playlistTrackDao.deleteAll()
+        playlistDao.deleteAll()
+        synchronized(trackArtistsCache) { trackArtistsCache.clear() }
+    }
+
     private suspend fun resolveUserId(): String? {
-        cachedUserId?.let { return it }
+        val currentToken = userSession.getToken() ?: return null
+        userSession.getUserId()?.let { stored ->
+            cachedUserId = currentToken to stored
+            return stored
+        }
+        cachedUserId?.takeIf { it.first == currentToken }?.let { return it.second }
         return userIdMutex.withLock {
-            // Double-check after the lock — a parallel resolver may have
-            // populated the cache while we were queued, saving a round-trip.
-            cachedUserId?.let { return@withLock it }
+            val lockedToken = userSession.getToken() ?: return@withLock null
+            userSession.getUserId()?.let { stored ->
+                cachedUserId = lockedToken to stored
+                return@withLock stored
+            }
+            cachedUserId?.takeIf { it.first == lockedToken }?.let { return@withLock it.second }
             val body = performNativeRequest("users.get", emptyMap()) ?: return@withLock null
             try {
                 val parsed = gson.fromJson(body, UsersGetResponse::class.java)
-                val id = parsed?.response?.firstOrNull()?.id?.toString()
-                id?.also { cachedUserId = it }
+                val id = SessionTokens.normalizeUserId(parsed?.response?.firstOrNull()?.id ?: 0L)
+                id?.also {
+                    cachedUserId = lockedToken to it
+                    userSession.updateUserIdIfTokenMatches(lockedToken, it)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("MusicRepositoryImpl", "users.get parse error", e)
                 null
@@ -1032,7 +1139,7 @@ class MusicRepositoryImpl @Inject constructor(
         val audioId = parts[1]
         val params = mutableMapOf("owner_id" to ownerId, "audio_id" to audioId)
         return try {
-            val body = performNativeRequest("audio.add", params)
+            val body = performNativeRequestOrThrow("audio.add", params)
             if (body == null) {
                 appLogger.w(TAG, "addToMyMusic: null response for $compositeId")
                 false
@@ -1048,6 +1155,8 @@ class MusicRepositoryImpl @Inject constructor(
                 appLogger.e(TAG, "addToMyMusic: VK error ${e.code} for $compositeId", e)
                 false
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.e(TAG, "addToMyMusic: failed for $compositeId", e)
             false
@@ -1092,6 +1201,8 @@ class MusicRepositoryImpl @Inject constructor(
                 appLogger.w(TAG, "removeFromMyMusic: unexpected response body for $compositeId")
             }
             ok
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.e(TAG, "removeFromMyMusic: failed for $compositeId", e)
             false
@@ -1242,6 +1353,8 @@ class MusicRepositoryImpl @Inject constructor(
         } catch (e: VkApiError) {
             appLogger.w(TAG, "syncAdd: VK error for $trackId (${e.message}); dropping op")
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "syncAdd: network failure for $trackId (${e.message}); will retry")
             false
@@ -1252,8 +1365,11 @@ class MusicRepositoryImpl @Inject constructor(
     private suspend fun trySyncRemoveFromPlaylist(trackId: String, playlistId: String, ownerId: String): Boolean {
         val params = mapOf("audio_ids" to trackId, "playlist_id" to playlistId, "owner_id" to ownerId)
         return try {
-            performNativeRequestOrThrow("audio.removeFromPlaylist", params)
-            true
+            val body = performNativeRequestOrThrow("audio.removeFromPlaylist", params)
+            if (body == null) {
+                appLogger.w(TAG, "syncRemove: null body for $trackId -> $playlistId (will retry)")
+                false
+            } else true
         } catch (e: VkApiError.Other) {
             // 15 usually means "not in playlist" — idempotent success either way.
             if (e.code != 15) appLogger.w(TAG, "syncRemove: VK rejected $trackId (code=${e.code}); dropping op")
@@ -1261,6 +1377,8 @@ class MusicRepositoryImpl @Inject constructor(
         } catch (e: VkApiError) {
             appLogger.w(TAG, "syncRemove: VK error for $trackId (${e.message}); dropping op")
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "syncRemove: network failure for $trackId (${e.message}); will retry")
             false
@@ -1326,6 +1444,9 @@ class MusicRepositoryImpl @Inject constructor(
             esm.pruneOldCoversExcept(trackId, savedPath)
             appLogger.i(TAG, "setCustomCover: $trackId -> $savedPath")
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            runCatching { java.io.File(savedPath).delete() }
+            throw e
         } catch (e: Exception) {
             // DAO write failed — delete ONLY the new file we just wrote (passing
             // it as keepPath=null target via name match) so we don't leak it,
@@ -1560,11 +1681,13 @@ class MusicRepositoryImpl @Inject constructor(
         accessKey?.let { followParams["access_key"] = it }
 
         val followed = try {
-            val body = performNativeRequest("audio.followPlaylist", followParams)
+            val body = performNativeRequestOrThrow("audio.followPlaylist", followParams)
             body != null
         } catch (e: VkApiError.Other) {
             appLogger.w(TAG, "audio.followPlaylist rejected (code=${e.code}), falling back to track-copy for playlist $playlistId")
             false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "audio.followPlaylist failed, falling back to track-copy for playlist $playlistId", e)
             false
@@ -1601,29 +1724,51 @@ class MusicRepositoryImpl @Inject constructor(
         appLogger.i(TAG, "reorderPlaylistTracks ${playlistId}: wrote ${newOrder.size} positions")
     }
 
-    override suspend fun reorderLibrary(newOrder: List<String>) {
+    override suspend fun reorderLibrary(newOrder: List<String>, movedTrackId: String?) {
         // 1) Local first so the UI reflects the new order instantly.
         libraryTrackDao.reorderAll(newOrder)
         appLogger.i(TAG, "reorderLibrary: local positions updated (${newOrder.size} rows)")
 
-        // 2) Mirror to VK. audio.reorder moves ONE track at a time, so we
-        // walk the new list and place each track AFTER the previous one
-        // (parameter `after` = audio_id of the predecessor). The first
-        // track is placed at the head implicitly by passing `before` =
-        // audio_id of what's currently the second track. We throttle 100ms
-        // between calls — VK's audio rate-limit kicks in fast otherwise.
         val ownerId = resolveUserId() ?: run {
             appLogger.w(TAG, "reorderLibrary: no userId, skipping VK mirror")
             return
         }
+
+        // Fast O(1) path: drag-reorder moves ONE track at a time, so one
+        // `audio.reorder` call relative to its new VK neighbor suffices.
+        if (movedTrackId != null) {
+            val idx = newOrder.indexOf(movedTrackId)
+            if (idx < 0 || !vkTrackId.matches(movedTrackId)) return
+            val audioId = movedTrackId.substringAfter("_")
+            val params = mutableMapOf("owner_id" to ownerId, "audio_id" to audioId)
+            val prevVk = (idx - 1 downTo 0).firstNotNullOfOrNull { i ->
+                newOrder[i].takeIf { vkTrackId.matches(it) }?.substringAfter("_")
+            }
+            if (prevVk != null) {
+                params["after"] = prevVk
+            } else {
+                val nextVk = (idx + 1 until newOrder.size).firstNotNullOfOrNull { i ->
+                    newOrder[i].takeIf { vkTrackId.matches(it) }?.substringAfter("_")
+                } ?: return
+                params["before"] = nextVk
+            }
+            try {
+                performNativeRequest("audio.reorder", params)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appLogger.w(TAG, "audio.reorder failed for $movedTrackId @ $idx", e)
+            }
+            return
+        }
+
+        // Legacy fallback when caller supplies only full ordering.
         var sent = 0
         var failed = 0
         for ((idx, compositeId) in newOrder.withIndex()) {
             val parts = compositeId.split("_", limit = 2)
             if (parts.size != 2) continue
             val audioId = parts[1]
-            // For idx=0 we anchor BEFORE the second track (if any).
-            // For idx>0 we anchor AFTER the previous track.
             val params = mutableMapOf(
                 "owner_id" to ownerId,
                 "audio_id" to audioId
@@ -1635,17 +1780,17 @@ class MusicRepositoryImpl @Inject constructor(
                 val nextParts = newOrder[1].split("_", limit = 2)
                 if (nextParts.size == 2) params["before"] = nextParts[1]
             } else {
-                // Single-track library — nothing to anchor against.
                 continue
             }
             val ok = try {
                 performNativeRequest("audio.reorder", params) != null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 appLogger.w(TAG, "audio.reorder failed for $compositeId @ $idx", e)
                 false
             }
             if (ok) sent++ else failed++
-            // Light throttle so VK doesn't 429 / CAPTCHA us on a 1000-track lib.
             if (idx < newOrder.size - 1) delay(100)
         }
         appLogger.i(TAG, "reorderLibrary: VK mirror finished — $sent ok, $failed failed of ${newOrder.size}")
@@ -1660,6 +1805,8 @@ class MusicRepositoryImpl @Inject constructor(
         }
         val body = try {
             performNativeRequest("audio.createPlaylist", mapOf("owner_id" to ownerId, "title" to name))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "audio.createPlaylist failed for \"$name\": ${e.message}")
             return null
@@ -1716,6 +1863,8 @@ class MusicRepositoryImpl @Inject constructor(
         )
         val body = try {
             performNativeRequest("audio.deletePlaylist", params)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "audio.deletePlaylist failed for $ownerId/$playlistId: ${e.message}")
             return false

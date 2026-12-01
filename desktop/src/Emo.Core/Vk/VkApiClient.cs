@@ -80,16 +80,15 @@ public sealed class VkApiClient
     private readonly DeviceProfile _device;
     private readonly ILog _log;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private readonly SemaphoreSlim _probeGate = new(1, 1);
+    private readonly object _stateLock = new();
 
-    // The token whose refresh last failed (guarded by _refreshGate). When a
-    // token dies, every in-flight call gets error 5; without this each of them
-    // would queue on the gate and rerun the whole doomed exchange + Google
-    // checkin chain in turn. A FATAL rejection is remembered for good; a
-    // transient (network) failure only for [TransientRetryWindow] so a later
-    // request may try again — and never kicks the user to login meanwhile.
+    // The token whose refresh/liveness last failed (guarded by _stateLock).
     private string? _lastFailedToken;
     private RefreshResult _lastFailureKind;
     private long _lastFailureAtMs;
+    private string? _probedDeadToken;
+    private string? _lastAuthRequiredToken;
 
     /// <summary>How long a transient refresh failure blocks re-attempts for the same token.</summary>
     internal TimeSpan TransientRetryWindow { get; set; } = TimeSpan.FromSeconds(5);
@@ -167,16 +166,18 @@ public sealed class VkApiClient
                         _log.W(Tag, "token refresh hit a network failure; keeping session");
                         throw new IOException($"token refresh timed out or failed on the network for {method}");
                     default:
-                        // The refresh paths are exhausted (e.g. an old session
-                        // has no exchange rotator and is past the receipt
-                        // window). VK answers error 5 PER METHOD for tokens
-                        // that merely lack access to that method, so before
-                        // claiming the session died, confirm the token is dead
-                        // for base methods too.
-                        if (await TokenIsReallyDeadAsync(ct).ConfigureAwait(false))
+                        var latest = _session.Current.AccessToken;
+                        if (!string.IsNullOrEmpty(latest) && latest != tokenUsed)
+                        {
+                            refreshed = false;
+                            break;
+                        }
+                        // The refresh paths are exhausted. Before claiming the session
+                        // died, confirm via a single-flight `users.get` probe.
+                        if (await TokenIsReallyDeadAsync(tokenUsed, ct).ConfigureAwait(false))
                         {
                             _log.E(Tag, "token refresh failed and the token is dead; user must re-auth");
-                            AuthRequired?.Invoke();
+                            RaiseAuthRequiredOnce(tokenUsed);
                             throw new VkAuthRequiredException();
                         }
                         throw; // method-scoped error 5: surface it, keep the session
@@ -186,9 +187,11 @@ public sealed class VkApiClient
             {
                 // Refreshed once already and this method still answers error 5:
                 // same rule — only a dead token for base methods may kick.
-                if (await TokenIsReallyDeadAsync(ct).ConfigureAwait(false))
+                var probeTarget = _session.Current.AccessToken;
+                if (string.IsNullOrEmpty(probeTarget)) probeTarget = tokenUsed;
+                if (await TokenIsReallyDeadAsync(probeTarget, ct).ConfigureAwait(false))
                 {
-                    AuthRequired?.Invoke();
+                    RaiseAuthRequiredOnce(probeTarget);
                     throw new VkAuthRequiredException();
                 }
                 throw;
@@ -231,6 +234,31 @@ public sealed class VkApiClient
         }
     }
 
+    /// <summary>Clears cached auth-failure/liveness verdicts after fresh login or logout.</summary>
+    public void ResetAuthState()
+    {
+        lock (_stateLock)
+        {
+            _lastFailedToken = null;
+            _lastFailureAtMs = 0;
+            _probedDeadToken = null;
+            _lastAuthRequiredToken = null;
+        }
+    }
+
+    private void RaiseAuthRequiredOnce(string? deadToken)
+    {
+        var key = deadToken ?? "";
+        lock (_stateLock)
+        {
+            var cur = _session.Current.AccessToken ?? "";
+            if (cur.Length > 0 && key.Length > 0 && cur != key) return;
+            if (key.Length > 0 && _lastAuthRequiredToken == key) return;
+            _lastAuthRequiredToken = key;
+        }
+        AuthRequired?.Invoke();
+    }
+
     private async Task<RefreshResult> RefreshOnceAsync(string? tokenUsed, CancellationToken ct)
     {
         var refresher = Refresher;
@@ -244,11 +272,17 @@ public sealed class VkApiClient
             if (!string.IsNullOrEmpty(now) && now != tokenUsed) return RefreshResult.Success;
             // ...or, when that first refresh already failed, reuse its verdict
             // instead of re-running the doomed exchange + Google checkin chain.
-            if (!string.IsNullOrEmpty(tokenUsed) && tokenUsed == _lastFailedToken)
+            if (!string.IsNullOrEmpty(tokenUsed))
             {
-                var windowExpired = _lastFailureKind == RefreshResult.TransientFailure &&
-                    Environment.TickCount64 - _lastFailureAtMs >= TransientRetryWindow.TotalMilliseconds;
-                if (!windowExpired) return _lastFailureKind;
+                lock (_stateLock)
+                {
+                    if (tokenUsed == _lastFailedToken)
+                    {
+                        var windowExpired = _lastFailureKind == RefreshResult.TransientFailure &&
+                            Environment.TickCount64 - _lastFailureAtMs >= TransientRetryWindow.TotalMilliseconds;
+                        if (!windowExpired) return _lastFailureKind;
+                    }
+                }
             }
             var outcome = RefreshResult.TransientFailure;
             try
@@ -267,15 +301,20 @@ public sealed class VkApiClient
                 _log.W(Tag, $"refresh threw {e.GetType().Name}; treating as transient");
                 outcome = RefreshResult.TransientFailure;
             }
-            if (outcome == RefreshResult.Success)
+            lock (_stateLock)
             {
-                _lastFailedToken = null;
-            }
-            else
-            {
-                _lastFailedToken = tokenUsed;
-                _lastFailureKind = outcome;
-                _lastFailureAtMs = Environment.TickCount64;
+                if (outcome == RefreshResult.Success)
+                {
+                    _lastFailedToken = null;
+                    _probedDeadToken = null;
+                    _lastAuthRequiredToken = null;
+                }
+                else
+                {
+                    _lastFailedToken = tokenUsed;
+                    _lastFailureKind = outcome;
+                    _lastFailureAtMs = Environment.TickCount64;
+                }
             }
             return outcome;
         }
@@ -286,36 +325,54 @@ public sealed class VkApiClient
     }
 
     /// <summary>
-    /// Last-resort check before declaring the session dead. VK answers error 5
-    /// PER METHOD: a token can be perfectly alive for users.get / audio.get and
-    /// still get "authorization failed" from one specific method (no access, or
-    /// a request the method rejects). ANY answer other than error 5 from a base
-    /// method — including other errors — proves the token is alive; a network
-    /// failure proves nothing at all. Only a confirmed error 5 here may route
-    /// the user to the login screen; a failed start must never destroy a
-    /// working session (the file on disk is only cleared by explicit Logout).
+    /// Last-resort single-flight check before declaring the session dead.
+    /// Concurrent callers share one `users.get` probe for the same token.
     /// </summary>
-    private async Task<bool> TokenIsReallyDeadAsync(CancellationToken ct)
+    private async Task<bool> TokenIsReallyDeadAsync(string? tokenUsed, CancellationToken ct)
     {
+        await _probeGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await CallWithRetryAsync("users.get", new Dictionary<string, string>(), _session.Current.AccessToken, ct)
-                .ConfigureAwait(false);
-            _log.W(Tag, "users.get still answers with this token: the error 5 was method-scoped, keeping session");
-            return false;
+            var current = _session.Current.AccessToken;
+            if (!string.IsNullOrEmpty(current) && !string.IsNullOrEmpty(tokenUsed) && current != tokenUsed)
+                return false;
+            var target = !string.IsNullOrEmpty(tokenUsed) ? tokenUsed : current;
+            if (string.IsNullOrEmpty(target)) return false;
+
+            lock (_stateLock)
+            {
+                if (_probedDeadToken == target) return true;
+            }
+
+            try
+            {
+                await CallWithRetryAsync("users.get", new Dictionary<string, string>(), target, ct)
+                    .ConfigureAwait(false);
+                _log.W(Tag, "users.get still answers with this token: the error 5 was method-scoped, keeping session");
+                return false;
+            }
+            catch (VkTokenInvalidException)
+            {
+                lock (_stateLock)
+                {
+                    if (_session.Current.AccessToken == target || string.IsNullOrEmpty(_session.Current.AccessToken))
+                        _probedDeadToken = target;
+                }
+                return true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                _log.W(Tag, $"liveness probe failed ({e.GetType().Name}); keeping the session");
+                return false;
+            }
         }
-        catch (VkTokenInvalidException)
+        finally
         {
-            return true;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception e)
-        {
-            _log.W(Tag, $"liveness probe failed ({e.GetType().Name}); keeping the session");
-            return false;
+            _probeGate.Release();
         }
     }
 

@@ -5,8 +5,11 @@ import android.content.SharedPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 @Singleton
@@ -15,9 +18,13 @@ class UserSession @Inject constructor(
 ) {
     private val prefs: SharedPreferences = context.getSharedPreferences("user_session", Context.MODE_PRIVATE)
 
-    fun getToken(): String? = prefs.getString("vk_access_token", null)
+    fun getToken(): String? = synchronized(this) {
+        prefs.getString("vk_access_token", null)?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
-    fun getUserId(): String? = prefs.getString("vk_user_id", null)
+    fun getUserId(): String? = synchronized(this) {
+        SessionTokens.normalizeUserId(prefs.getString("vk_user_id", null))
+    }
 
     /**
      * Observable mirror of the VK user id. Lets UI that depends on "is this my
@@ -27,7 +34,30 @@ class UserSession @Inject constructor(
     private val _userIdFlow = MutableStateFlow(getUserId())
     val userIdFlow: StateFlow<String?> = _userIdFlow.asStateFlow()
 
-    fun getTokenCreatedAt(): Long = prefs.getLong("vk_token_created_at", 0L)
+    private val _authRequired = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val authRequired: SharedFlow<Unit> = _authRequired.asSharedFlow()
+
+    private var lastAuthRequiredToken: String? = null
+
+    fun notifyAuthRequired(deadToken: String?) {
+        val key = deadToken?.trim().orEmpty()
+        val emit = synchronized(this) {
+            val current = getToken().orEmpty()
+            when {
+                current.isNotEmpty() && key.isNotEmpty() && current != key -> false
+                key.isNotEmpty() && lastAuthRequiredToken == key -> false
+                else -> {
+                    lastAuthRequiredToken = key
+                    true
+                }
+            }
+        }
+        if (emit) _authRequired.tryEmit(Unit)
+    }
+
+    fun getTokenCreatedAt(): Long = synchronized(this) {
+        prefs.getLong("vk_token_created_at", 0L)
+    }
 
     /**
      * The `exchange_token` (or `webview_refresh_token`, depending on which
@@ -36,14 +66,15 @@ class UserSession @Inject constructor(
      * in the OAuth response, then rotated on every successful refresh.
      * Absence is fine — we fall through to the legacy FCM-receipt path.
      */
-    fun getExchangeToken(): String? = prefs.getString("vk_exchange_token", null)
+    fun getExchangeToken(): String? = synchronized(this) {
+        prefs.getString("vk_exchange_token", null)?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     /**
      * Token is considered stale once older than [maxAgeMs] — refresh proactively.
      * An unknown timestamp (`createdAt == 0L`) means we never recorded when
      * this token was issued, so the safe default is to treat it as stale and
-     * trigger a refresh on the next call. The previous behaviour (returning
-     * false on 0L) hid the staleness and let dead tokens survive for hours.
+     * trigger a refresh on the next call.
      */
     fun isTokenStale(maxAgeMs: Long = 6 * 60 * 60 * 1000L): Boolean {
         val createdAt = getTokenCreatedAt()
@@ -55,38 +86,63 @@ class UserSession @Inject constructor(
         accessToken: String?,
         userId: String?,
         createdAtMs: Long = System.currentTimeMillis(),
-        exchangeToken: String? = null
+        exchangeToken: String? = null,
+        replaceSession: Boolean = false
     ) {
-        // K-05 / hotfix: the decision table lives in [SessionTokens] (pure,
-        // unit-tested). Summary: a blank incoming exchange token must never
-        // wipe the stored rotator — that demoted every later refresh to the
-        // FCM-receipt path and ended in "user must re-auth" with a session
-        // that was still alive. The rotator is dropped only by [clear] or
-        // when the incoming token belongs to a DIFFERENT userId.
-        val storedUserId = prefs.getString("vk_user_id", null)
-        val accountChanged = SessionTokens.isAccountChanged(storedUserId, userId)
-        val resolvedExchange = SessionTokens.resolveExchangeToken(
-            storedExchange = prefs.getString("vk_exchange_token", null),
-            incoming = exchangeToken,
-            accountChanged = accountChanged
-        )
-
-        prefs.edit().apply {
-            putString("vk_access_token", accessToken)
-            putString("vk_user_id", userId)
-            putLong("vk_token_created_at", createdAtMs)
-            if (resolvedExchange != null) {
-                putString("vk_exchange_token", resolvedExchange)
+        val cleanToken = accessToken?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanUserId = SessionTokens.normalizeUserId(userId)
+        synchronized(this) {
+            val storedUserId = prefs.getString("vk_user_id", null)
+            val accountChanged = SessionTokens.isAccountChanged(storedUserId, cleanUserId)
+            val resolvedExchange = SessionTokens.resolveExchangeToken(
+                storedExchange = prefs.getString("vk_exchange_token", null),
+                incoming = exchangeToken,
+                accountChanged = accountChanged,
+                replaceSession = replaceSession
+            )
+            // Keep existing userId if incoming userId is unknown and not replacing session.
+            val finalUserId = if (cleanUserId != null || replaceSession || accountChanged) {
+                cleanUserId
             } else {
-                remove("vk_exchange_token")
+                SessionTokens.normalizeUserId(storedUserId)
             }
-            apply()
+
+            prefs.edit().apply {
+                if (cleanToken != null) putString("vk_access_token", cleanToken)
+                else remove("vk_access_token")
+                if (finalUserId != null) putString("vk_user_id", finalUserId)
+                else remove("vk_user_id")
+                putLong("vk_token_created_at", createdAtMs)
+                if (resolvedExchange != null) {
+                    putString("vk_exchange_token", resolvedExchange)
+                } else {
+                    remove("vk_exchange_token")
+                }
+                apply()
+            }
+            lastAuthRequiredToken = null
+            _userIdFlow.value = finalUserId
         }
-        _userIdFlow.value = userId
+    }
+
+    fun updateUserIdIfTokenMatches(expectedToken: String, userId: String) {
+        val cleanExpected = expectedToken.trim()
+        val cleanUserId = SessionTokens.normalizeUserId(userId) ?: return
+        if (cleanExpected.isEmpty()) return
+        synchronized(this) {
+            if (getToken() != cleanExpected) return
+            val stored = SessionTokens.normalizeUserId(prefs.getString("vk_user_id", null))
+            if (stored == cleanUserId) return
+            prefs.edit().putString("vk_user_id", cleanUserId).apply()
+            _userIdFlow.value = cleanUserId
+        }
     }
 
     fun clear() {
-        prefs.edit().clear().apply()
-        _userIdFlow.value = null
+        synchronized(this) {
+            prefs.edit().clear().apply()
+            lastAuthRequiredToken = null
+            _userIdFlow.value = null
+        }
     }
 }

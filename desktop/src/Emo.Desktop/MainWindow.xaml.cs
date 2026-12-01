@@ -21,6 +21,11 @@ public partial class MainWindow : Window
         _vm = vm;
         DataContext = vm;
         InitializeComponent();
+        _vm.Login.PasswordCleared += () =>
+        {
+            if (PasswordInput.Password.Length > 0) PasswordInput.Password = "";
+            PasswordHint.Visibility = Visibility.Visible;
+        };
         var s = vm.Services.Settings;
         Width = s.WindowWidth;
         Height = s.WindowHeight;

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Emo.Core.Util;
 
@@ -42,6 +43,109 @@ public sealed class VkAuthClient
 
     public Task<LoginOutcome> LoginAsync(string username, string password, CancellationToken ct = default) =>
         RequestAsync(BuildBaseParams(username, password), ct);
+
+    /// <summary>
+    /// Validates a manually pasted access token (or OAuth redirect URL) via `users.get`
+    /// and replaces the current session cleanly on success.
+    /// </summary>
+    public async Task<LoginOutcome> VerifyTokenAsync(string rawInput, CancellationToken ct = default)
+    {
+        var parsed = TokenParser.Parse(rawInput);
+        if (string.IsNullOrWhiteSpace(parsed.AccessToken))
+            return new LoginOutcome.WrongCredentials("Вставьте access_token или ссылку oauth.vk.com/blank.html#...");
+
+        var p = new Dictionary<string, string>
+        {
+            ["access_token"] = parsed.AccessToken,
+            ["v"] = VkConstants.ApiVersion,
+            ["lang"] = "ru",
+            ["https"] = "1",
+            ["device_id"] = _device.DeviceId,
+            ["client_id"] = VkConstants.ClientId
+        };
+        p["sig"] = VkSigner.Sign("users.get", p, VkConstants.ClientSecret);
+        var sorted = new SortedDictionary<string, string>(p, StringComparer.Ordinal);
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, VkConstants.ApiBase + "users.get")
+        {
+            Content = new FormUrlEncodedContent(sorted)
+        };
+        req.Headers.TryAddWithoutValidation("User-Agent", _device.UserAgent);
+        req.Headers.TryAddWithoutValidation("Accept", "application/json");
+        req.Headers.TryAddWithoutValidation("X-VK-Android-Client", "new");
+        req.Headers.TryAddWithoutValidation("X-Get-Processing-Time", "1");
+
+        string body;
+        int status;
+        try
+        {
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            status = (int)resp.StatusCode;
+            body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            _log.W(Tag, $"verifyToken: network failure {e.GetType().Name}");
+            return new LoginOutcome.IoFailure(Redactor.Scrub(e.Message));
+        }
+
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            _log.W(Tag, $"verifyToken: empty body http={status}");
+            return new LoginOutcome.IoFailure($"пустой ответ (HTTP {status})");
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return new LoginOutcome.IoFailure("VK ответил мусором");
+
+            if (root.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.Object)
+            {
+                var code = Long(err, "error_code") ?? 0;
+                var msg = Str(err, "error_msg") ?? "";
+                if (code == 5) return new LoginOutcome.WrongCredentials("Токен недействителен или устарел");
+                return new LoginOutcome.Blocked(string.IsNullOrWhiteSpace(msg) ? $"Ошибка VK ({code})" : msg);
+            }
+
+            if (root.TryGetProperty("response", out var respEl) && respEl.ValueKind == JsonValueKind.Array && respEl.GetArrayLength() > 0)
+            {
+                var u = respEl[0];
+                var userId = Long(u, "id") ?? 0;
+                if (userId <= 0) return new LoginOutcome.WrongCredentials("Токен не вернул user_id");
+                var firstName = Str(u, "first_name") ?? "";
+                var lastName = Str(u, "last_name") ?? "";
+                var fullName = $"{firstName} {lastName}".Trim();
+                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                _session.Update(s =>
+                {
+                    s.AccessToken = parsed.AccessToken;
+                    s.UserId = userId.ToString(CultureInfo.InvariantCulture);
+                    s.TokenCreatedAtMs = now;
+                    s.ExchangeToken = null;
+                    s.GcmAid = null;
+                    s.GcmSecurityToken = null;
+                    s.GcmReceipt = null;
+                    s.GcmReceiptCreatedAtMs = 0;
+                    s.UserName = fullName.Length > 0 ? fullName : null;
+                });
+                _log.I(Tag, $"verifyToken: ok userId={userId}");
+                return new LoginOutcome.Success(parsed.AccessToken, userId, 0);
+            }
+            return new LoginOutcome.WrongCredentials("Токен недействителен");
+        }
+        catch (JsonException)
+        {
+            _log.W(Tag, "verifyToken: malformed JSON");
+            return new LoginOutcome.IoFailure("VK ответил мусором");
+        }
+    }
 
     /// <summary>Retry after the user typed the 2FA SMS / authenticator code.</summary>
     public Task<LoginOutcome> LoginWithCodeAsync(string username, string password, string code, CancellationToken ct = default)

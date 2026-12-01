@@ -88,7 +88,7 @@ public static class SessionCompat
     private static void Scan(JsonElement obj, SessionData data, ref string? deviceId, ref string? userAgent)
     {
         data.AccessToken ??= Str(obj, "accesstoken", "token");
-        if (data.UserId == null) data.UserId = Str(obj, "userid", "uid");
+        if (data.UserId == null) data.UserId = NormalizeUserId(Str(obj, "userid", "uid"));
         if (data.TokenCreatedAtMs == 0) data.TokenCreatedAtMs = Ms(obj, "tokencreatedatms", "tokencreatedat", "createdatms", "createdat", "issuedat");
         data.ExchangeToken ??= Str(obj, "exchangetoken", "vkexchangetoken", "webviewrefreshtoken", "refreshtoken");
         data.GcmAid ??= Str(obj, "gcmaid", "aid");
@@ -111,10 +111,19 @@ public static class SessionCompat
         if (!TryGetProp(obj, out var e, aliases)) return null;
         return e.ValueKind switch
         {
-            JsonValueKind.String => e.GetString() is { Length: > 0 } s ? s : null,
+            JsonValueKind.String => e.GetString()?.Trim() is { Length: > 0 } s ? s : null,
             JsonValueKind.Number => e.GetRawText(),
             _ => null
         };
+    }
+
+    private static string? NormalizeUserId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim();
+        if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id))
+            return id > 0 ? id.ToString(CultureInfo.InvariantCulture) : null;
+        return trimmed;
     }
 
     /// <summary>

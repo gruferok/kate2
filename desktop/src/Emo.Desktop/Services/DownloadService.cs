@@ -175,10 +175,19 @@ public sealed class DownloadService
                     }
                     if (!DownloadPlacement.IsUsableFile(r.Path)) gone.Add(r);
                 }
+                try
+                {
+                    foreach (var f in Directory.GetFiles(_paths.TempDir, "*.part")) File.Delete(f);
+                }
+                catch (Exception)
+                {
+                }
+                DownloadPlacement.CleanStaging(MusicDir);
                 return (gone, unavailable);
             })
             .ContinueWith(t =>
             {
+                if (t.IsCanceled || t.IsFaulted) return;
                 var (gone, unavailable) = t.Result;
                 foreach (var id in unavailable) _unavailable.Add(id);
                 if (unavailable.Count > 0) _log.I(Tag, $"kept {unavailable.Count} downloads in unreachable folders");
@@ -193,14 +202,6 @@ public sealed class DownloadService
                 }
                 if (removed) _ = SaveIndexAsync();
             }, TaskScheduler.FromCurrentSynchronizationContext());
-        try
-        {
-            foreach (var f in Directory.GetFiles(_paths.TempDir, "*.part")) File.Delete(f);
-        }
-        catch (Exception)
-        {
-        }
-        DownloadPlacement.CleanStaging(MusicDir);
     }
 
     public bool Enqueue(Track track)

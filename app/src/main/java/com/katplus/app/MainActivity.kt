@@ -145,9 +145,21 @@ fun MainScreen(userSession: UserSession) {
     val onPlayer = currentRoute == "player"
     val navigator = remember(navController) { DiscoveryNavigator(navController) }
 
-    val startDestination = if (userSession.getToken() == null) "login" else "library"
+    val startDestination = if (userSession.getToken().isNullOrBlank()) "login" else "library"
 
     RequestNotificationPermissionOnce()
+
+    LaunchedEffect(viewModel) {
+        viewModel.authRequired.collect {
+            viewModel.onSessionExpired()
+            if (navController.currentDestination?.route != "login") {
+                navController.navigate("login") {
+                    popUpTo(0) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
 
     // The tab to highlight. Pushed screens (artist page, downloads, ...) keep
     // the tab they were opened from lit, so this remembers the last tab route
@@ -341,6 +353,8 @@ private fun MainNavHost(
             LoginScreen(
                 userSession = userSession,
                 onLoginSuccess = {
+                    viewModel.loadLibrary()
+                    viewModel.loadPlaylists()
                     navController.navigate("library") {
                         popUpTo("login") { inclusive = true }
                     }
@@ -350,7 +364,14 @@ private fun MainNavHost(
         composable("library") {
             LibraryScreen(
                 onNavigateDownloads = { navController.navigate("downloads") { launchSingleTop = true } },
-                onNavigateDevices = { navController.navigate("devices") { launchSingleTop = true } }
+                onNavigateDevices = { navController.navigate("devices") { launchSingleTop = true } },
+                onLogout = {
+                    viewModel.logout()
+                    navController.navigate("login") {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
             )
         }
         composable("downloads") { entry ->

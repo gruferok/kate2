@@ -53,6 +53,8 @@ fun LoginScreen(
     // Two convergent success paths: OAuth login + legacy verifyToken/import.
     LaunchedEffect(loginState, verifyResult) {
         if (loginState is MusicViewModel.LoginUiState.Success || verifyResult is TokenVerificationResult.Success) {
+            viewModel.resetLoginState()
+            viewModel.clearTokenVerificationResult()
             onLoginSuccess()
         }
     }
@@ -351,7 +353,7 @@ private fun LegacyTokenPaste(viewModel: MusicViewModel, userSession: UserSession
     OutlinedTextField(
         value = token,
         onValueChange = { token = it },
-        label = { Text("Готовый access_token") },
+        label = { Text("access_token или ссылка oauth.vk.com/blank.html#...") },
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         colors = vkFieldColors()

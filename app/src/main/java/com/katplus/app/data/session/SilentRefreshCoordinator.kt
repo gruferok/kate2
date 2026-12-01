@@ -97,4 +97,10 @@ class SilentRefreshCoordinator(
         }
         outcome
     }
+
+    suspend fun reset() = mutex.withLock {
+        failedToken = null
+        failure = null
+        failureAtMs = 0L
+    }
 }

@@ -79,7 +79,28 @@ class SessionTokensTest {
         assertNull(SessionTokens.normalizeUserId(""))
         assertNull(SessionTokens.normalizeUserId("   "))
         assertNull(SessionTokens.normalizeUserId("0"))
-        assertEquals("123", SessionTokens.normalizeUserId("123"))
+        assertEquals("123", SessionTokens.normalizeUserId("  123  "))
+    }
+
+    @Test
+    fun replaceSession_dropsPreviousRotator_evenWhenSameAccountAndBlankIncoming() {
+        assertNull(
+            SessionTokens.resolveExchangeToken(
+                storedExchange = "EX1",
+                incoming = null,
+                accountChanged = false,
+                replaceSession = true
+            )
+        )
+        assertEquals(
+            "EX2",
+            SessionTokens.resolveExchangeToken(
+                storedExchange = "EX1",
+                incoming = "EX2",
+                accountChanged = false,
+                replaceSession = true
+            )
+        )
     }
 
     /**

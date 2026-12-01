@@ -51,7 +51,7 @@ object SessionTokens {
 
     /** Same as [normalizeUserId] for callers holding the id as a string. */
     fun normalizeUserId(userId: String?): String? =
-        userId?.takeIf { it.isNotBlank() && it != UNKNOWN_USER_ID }
+        userId?.trim()?.takeIf { it.isNotEmpty() && it != UNKNOWN_USER_ID }
 
     /**
      * What the exchange-token slot must hold after the write.
@@ -61,12 +61,20 @@ object SessionTokens {
      * @param accountChanged see [isAccountChanged].
      * @return the value to persist; null means "remove the key".
      */
-    fun resolveExchangeToken(storedExchange: String?, incoming: String?, accountChanged: Boolean): String? = when {
+    fun resolveExchangeToken(storedExchange: String?, incoming: String?, accountChanged: Boolean): String? =
+        resolveExchangeToken(storedExchange, incoming, accountChanged, replaceSession = false)
+
+    fun resolveExchangeToken(
+        storedExchange: String?,
+        incoming: String?,
+        accountChanged: Boolean,
+        replaceSession: Boolean
+    ): String? = when {
         // Fresh rotator from auth.refreshTokens — store it.
-        !incoming.isNullOrBlank() -> incoming
-        // Different account: the old rotator must not survive (K-05), even
-        // though the incoming value is empty.
-        accountChanged -> null
+        !incoming.isNullOrBlank() -> incoming.trim()
+        // Different account or explicit new manual/login session replacement:
+        // the previous session's rotator must not survive.
+        accountChanged || replaceSession -> null
         // Plain token refresh without a rotation: keep what we have.
         else -> storedExchange
     }

@@ -30,6 +30,7 @@ interface MusicRepository {
     suspend fun searchTracks(query: String): List<TrackObject>
     suspend fun getStreamUrl(trackId: String): String
     suspend fun getTrackById(trackId: String): TrackObject?
+    suspend fun getTracksByIds(ids: List<String>): List<TrackObject> = emptyList()
     /** Liked tracks, joined from liked_tracks junction. */
     fun getSavedTracks(): Flow<List<TrackObject>>
     /** Add to liked set. Persists track metadata if absent (preserves cache state). */
@@ -217,7 +218,9 @@ interface MusicRepository {
      * back the local order — the user keeps the layout they picked even if
      * VK is unreachable; the next refreshLibrary will pull whatever VK has.
      */
-    suspend fun reorderLibrary(newOrder: List<String>)
+    suspend fun reorderLibrary(newOrder: List<String>, movedTrackId: String? = null)
+    suspend fun resetAuthState() {}
+    suspend fun clearAccountState() {}
 
     /**
      * Reorder tracks inside a specific playlist locally. Server-side

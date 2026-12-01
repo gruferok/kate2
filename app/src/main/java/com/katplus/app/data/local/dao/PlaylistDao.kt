@@ -55,5 +55,18 @@ interface PlaylistDao {
     suspend fun setTrackCount(id: String, count: Int)
 
     @Query("DELETE FROM playlists WHERE id IN (:ids)")
-    suspend fun deleteByIds(ids: List<String>)
+    suspend fun deleteByIdsRaw(ids: List<String>)
+
+    @androidx.room.Transaction
+    suspend fun deleteByIds(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val distinct = ids.distinct()
+        if (distinct.size <= 500) {
+            deleteByIdsRaw(distinct)
+            return
+        }
+        for (chunk in distinct.chunked(500)) {
+            deleteByIdsRaw(chunk)
+        }
+    }
 }

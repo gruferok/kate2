@@ -23,6 +23,9 @@ interface PlaylistTrackDao {
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun deleteTracksForPlaylist(playlistId: String)
 
+    @Query("DELETE FROM playlist_tracks")
+    suspend fun deleteAll()
+
     /** @return rows actually deleted — lets callers keep counters honest. */
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun deleteTrackFromPlaylist(playlistId: String, trackId: String): Int
