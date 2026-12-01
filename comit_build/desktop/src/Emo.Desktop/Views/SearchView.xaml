@@ -1,0 +1,114 @@
+<!--
+    SearchScreen.kt: header, search field, segmented tabs (Треки / Исполнители /
+    Плейлисты), sort pills + "Только исполнитель" on the Tracks tab, then one
+    virtualized list per tab. Hint / empty / error / spinner states are driven
+    from code-behind (UpdateState) because they combine several VM flags.
+-->
+<UserControl x:Class="Emo.Desktop.Views.SearchView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:Emo.Desktop.Controls"
+             Background="{StaticResource VoidBrush}">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/EMO;component/Views/Parts/DiscoveryParts.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- Person glyph when off, check when on (mobile leadingIcon swap). -->
+            <Style x:Key="PerformerPill" TargetType="ToggleButton" BasedOn="{StaticResource FilterPill}">
+                <Setter Property="Tag" Value="&#xE77B;" />
+                <Style.Triggers>
+                    <Trigger Property="IsChecked" Value="True">
+                        <Setter Property="Tag" Value="&#xE73E;" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+
+            <Style x:Key="SortPill" TargetType="RadioButton" BasedOn="{StaticResource FilterPillRadio}">
+                <Setter Property="GroupName" Value="SearchSort" />
+                <Setter Property="Margin" Value="0,0,8,6" />
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ContentControl Style="{StaticResource PageHeader}" />
+
+        <!-- Search field: leading search glyph, clear button once something is typed. -->
+        <Grid Grid.Row="1" Margin="12,0,12,0">
+            <TextBox x:Name="QueryBox" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
+                     Tag="Треки, исполнители, плейлисты" Padding="42,0,44,0" MinHeight="48"
+                     PreviewKeyDown="OnQueryKeyDown" />
+            <TextBlock Text="&#xE721;" Style="{StaticResource IconText}" FontSize="16" Foreground="{StaticResource GrayBrush}"
+                       HorizontalAlignment="Left" Margin="16,0,0,0" IsHitTestVisible="False" />
+            <Button x:Name="ClearButton" Style="{StaticResource IconButton}" Content="&#xE711;" FontSize="12"
+                    Foreground="{StaticResource GrayBrush}" HorizontalAlignment="Right" Margin="0,0,6,0"
+                    ToolTip="Очистить" Command="{Binding ClearCommand}" Visibility="Collapsed" />
+        </Grid>
+
+        <!-- SearchTabRow: Layer track (12 radius, 4 padding), Pink@0.22 selected segment. -->
+        <Border Grid.Row="2" Margin="12,8,12,8" Background="{StaticResource LayerBrush}" CornerRadius="12" Padding="4">
+            <UniformGrid Rows="1" Columns="3">
+                <RadioButton Style="{StaticResource SegmentTab}" GroupName="SearchTab" Content="Треки"
+                             IsChecked="{Binding Tab, Converter={StaticResource DiscEnumEquals}, ConverterParameter=Tracks}" />
+                <RadioButton Style="{StaticResource SegmentTab}" GroupName="SearchTab" Content="Исполнители"
+                             IsChecked="{Binding Tab, Converter={StaticResource DiscEnumEquals}, ConverterParameter=Artists}" />
+                <RadioButton Style="{StaticResource SegmentTab}" GroupName="SearchTab" Content="Плейлисты"
+                             IsChecked="{Binding Tab, Converter={StaticResource DiscEnumEquals}, ConverterParameter=Playlists}" />
+            </UniformGrid>
+        </Border>
+
+        <DockPanel Grid.Row="3">
+            <!-- SortRow: order pills | divider | "Только исполнитель". Tracks tab only. -->
+            <WrapPanel x:Name="SortRow" DockPanel.Dock="Top" Margin="12,4,12,4" Orientation="Horizontal" Visibility="Collapsed">
+                <RadioButton Style="{StaticResource SortPill}" Content="Как в VK"
+                             IsChecked="{Binding Sort, Converter={StaticResource DiscEnumEquals}, ConverterParameter=Vk}" />
+                <RadioButton Style="{StaticResource SortPill}" Content="Популярные"
+                             IsChecked="{Binding Sort, Converter={StaticResource DiscEnumEquals}, ConverterParameter=Popular}" />
+                <RadioButton Style="{StaticResource SortPill}" Content="Новые"
+                             IsChecked="{Binding Sort, Converter={StaticResource DiscEnumEquals}, ConverterParameter=Newest}" />
+                <RadioButton Style="{StaticResource SortPill}" Content="По длительности"
+                             IsChecked="{Binding Sort, Converter={StaticResource DiscEnumEquals}, ConverterParameter=Duration}" />
+                <Border Width="1" Height="20" Background="{StaticResource BorderBrush}" Margin="2,0,10,6" VerticalAlignment="Center" />
+                <ToggleButton Style="{StaticResource PerformerPill}" Content="Только исполнитель" Margin="0,0,8,6"
+                              IsChecked="{Binding PerformerOnly}" ToolTip="Искать только по имени исполнителя" />
+            </WrapPanel>
+
+            <Grid>
+                <!-- Tracks: the list's DataContext is the SearchPage (ITrackQueueSource),
+                     so a double-click queues every loaded result. -->
+                <ListBox x:Name="TracksList" Style="{StaticResource PlainListBox}"
+                         ItemTemplate="{StaticResource TrackRowTemplate}" ItemContainerStyle="{StaticResource RowItem}"
+                         Visibility="Collapsed" />
+                <ListBox x:Name="ArtistsList" Style="{StaticResource PlainListBox}"
+                         ItemTemplate="{StaticResource ArtistRowTemplate}" ItemContainerStyle="{StaticResource DiscPlainItem}"
+                         Visibility="Collapsed" />
+                <ListBox x:Name="PlaylistsList" Style="{StaticResource PlainListBox}"
+                         ItemTemplate="{StaticResource PlaylistRowTemplate}" ItemContainerStyle="{StaticResource DiscPlainItem}"
+                         Visibility="Collapsed" />
+
+                <ctl:Spinner x:Name="CenterSpinner" Stroke="{StaticResource PinkBrush}" HorizontalAlignment="Center"
+                             VerticalAlignment="Center" Visibility="Collapsed" />
+
+                <StackPanel x:Name="MessagePanel" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+                    <ContentControl x:Name="MessageText" Style="{StaticResource MessageState}" Tag="&#xE721;" Content="{Binding Message}" />
+                    <Button x:Name="RetryButton" Style="{StaticResource OutlinedButton}" HorizontalAlignment="Center"
+                            Command="{Binding RetryCommand}" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE72C;" Style="{StaticResource DiscButtonGlyph}" />
+                            <TextBlock Text="Повторить" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </DockPanel>
+    </Grid>
+</UserControl>

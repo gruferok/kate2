@@ -1,0 +1,32 @@
+<UserControl x:Class="Emo.Desktop.Views.FriendPlaylistsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:Emo.Desktop.Controls"
+             xmlns:parts="clr-namespace:Emo.Desktop.Views.Parts">
+    <!--
+        FriendsScreen → one friend's playlists: back + name, then the same
+        140px cover grid as the own playlists. Privacy / network errors come
+        through Message. DataContext = FriendPlaylistsPage.
+    -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ContentControl Style="{StaticResource PageHeader}">
+            <Button Style="{StaticResource IconButton}" Content="&#xE72C;" ToolTip="Обновить" Margin="0,0,8,0"
+                    Command="{Binding RefreshCommand}" />
+        </ContentControl>
+
+        <Grid Grid.Row="1">
+            <parts:PlaylistGrid Style="{StaticResource PlainListBox}" Playlists="{Binding Rows}"
+                                ItemTemplate="{StaticResource LibPlaylistChunkTemplate}" ItemContainerStyle="{StaticResource LibChunkItem}"
+                                Padding="8,0,0,16" />
+            <ctl:Spinner Stroke="{StaticResource PinkBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
+            <ContentControl Style="{StaticResource MessageState}" Tag="&#xE8D6;" Content="{Binding Message}"
+                            Visibility="{Binding Message, Converter={StaticResource NotEmptyToVis}}" />
+        </Grid>
+    </Grid>
+</UserControl>

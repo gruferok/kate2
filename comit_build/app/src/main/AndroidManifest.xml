@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- LAN sync with the desktop app: UDP discovery beacons are dropped by
+         many Wi-Fi drivers unless a MulticastLock is held while listening. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- WAKE_LOCK: required by ExoPlayer.setWakeMode so the CPU and Wi-Fi stay
+         awake while music is playing. Without this, the device may suspend the
+         radio mid-stream, the buffer underruns, playback pauses, and the
+         foreground service is eventually killed by the system. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Legacy storage (pre-API 30) for read/write to /sdcard/EMO. On API 30+
+         the user must grant MANAGE_EXTERNAL_STORAGE manually via Settings;
+         these maxSdk-scoped legacy perms cover the rest. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <!-- All-files access. tools:ignore=ScopedStorage because Play Store
+         discourages this, but this is a sideloaded build that needs a
+         user-visible /sdcard/EMO directory with organized symlinks. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
+    <!-- K-02a: the two backup attributes take DIFFERENT document types.
+         `fullBackupContent` (API < 31) expects <full-backup-content>;
+         `dataExtractionRules` (API 31+) expects <data-extraction-rules>.
+         Pointing both at one file meant the modern path failed to parse and
+         silently excluded nothing. Keep the two files' lists identical. -->
+    <!-- K-12: requestLegacyExternalStorage is honored on Android 10 (API 29)
+         devices even with a modern targetSdk, keeping the visible /sdcard/EMO
+         tree writable there; on Android 11+ it is ignored and the app uses
+         MANAGE_EXTERNAL_STORAGE instead. -->
+    <application
+        android:name="com.katplus.app.App"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.KatPlus">
+
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_provider_paths" />
+        </provider>
+
+        <!-- exported=false: MediaSessionService is bound by our own controllers
+             (in-process) and by the Media3 framework via the intent-filter
+             action below. Android Auto / Wear are not integrated here, so
+             leaving the service unexported closes an unnecessary IPC surface.
+             (Audit fix #4.) -->
+        <service
+            android:name="com.katplus.app.service.MusicPlaybackService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name="com.katplus.app.MainActivity"
+            android:exported="true"
+            android:theme="@style/Theme.KatPlus">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- K-03 / K-03b: the `katplus-auth://` VIEW filter was removed
+                 together with the handler in MainActivity. An exported activity
+                 that accepts a token from a URL fragment is a session-fixation
+                 primitive: the filter only ever matched IMPLICIT intents, so a
+                 caller that names the component directly
+                 (`am start -n .../MainActivity -d 'katplus-auth://x/#access_token=…'`)
+                 never had host/path enforced against it. The exact set of
+                 platform restrictions around exported components differs by
+                 release (see `5_V11` FIX-09) — the reason the handler is gone is
+                 that nothing in this build opens an OAuth page at all, so it had
+                 no legitimate caller to protect. -->
+        </activity>
+    </application>
+
+</manifest>

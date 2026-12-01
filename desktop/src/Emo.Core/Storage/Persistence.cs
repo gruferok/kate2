@@ -43,7 +43,7 @@ public sealed class PlaybackSnapshot
     public long PositionMs { get; set; }
 }
 
-[JsonSourceGenerationOptions(WriteIndented = false, UseStringEnumConverter = true)]
+[JsonSourceGenerationOptions(WriteIndented = false, UseStringEnumConverter = true, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals)]
 [JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(SessionData))]
 [JsonSerializable(typeof(List<Track>))]

@@ -42,8 +42,8 @@ public interface IDataProtector
 
 public sealed class PassThroughProtector : IDataProtector
 {
-    public byte[] Protect(byte[] plain) => plain;
-    public byte[] Unprotect(byte[] cipher) => cipher;
+    public byte[] Protect(byte[] plain) => (byte[])plain.Clone();
+    public byte[] Unprotect(byte[] cipher) => (byte[])cipher.Clone();
 }
 
 public interface ISessionStore

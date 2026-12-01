@@ -1,0 +1,334 @@
+<UserControl x:Class="Emo.Desktop.Views.NowPlayingView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:Emo.Desktop.Controls"
+             xmlns:svc="clr-namespace:Emo.Desktop.Services"
+             x:Name="self" ClipToBounds="True">
+    <!--
+        MusicPlayerScreen + ExpandedPlayer + queue drawer, desktop layout:
+        DynamicBackground (cover palette gradient, cross-faded), a large
+        rounded cover that breathes while playing and snaps to 0.92 on pause,
+        Bold title / White@0.55 artist, Blush→Peach seek bar and play button,
+        and the queue as a side panel. DataContext = MainViewModel.
+    -->
+    <UserControl.Resources>
+        <LinearGradientBrush x:Key="SeekFillBrush" StartPoint="0,0.5" EndPoint="1,0.5">
+            <GradientStop Color="{StaticResource BlushColor}" Offset="0" />
+            <GradientStop Color="{StaticResource PeachColor}" Offset="1" />
+        </LinearGradientBrush>
+
+        <!-- Peach radial bloom behind the cover (Peach@0.6 → Blush@0.3 → clear). -->
+        <RadialGradientBrush x:Key="BloomBrush">
+            <GradientStop Color="#99FFCEB0" Offset="0" />
+            <GradientStop Color="#4DFFB5C8" Offset="0.55" />
+            <GradientStop Color="#00FFB5C8" Offset="1" />
+        </RadialGradientBrush>
+
+        <Style x:Key="SeekTrack" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Grid Background="Transparent">
+                            <Border Height="4" CornerRadius="2" Background="{TemplateBinding Background}" VerticalAlignment="Center" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SeekThumb" TargetType="Thumb">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Grid Width="18" Height="18" Background="Transparent">
+                            <Ellipse x:Name="dot" Width="14" Height="14" Fill="{StaticResource BlushPeachBrush}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="dot" Property="Width" Value="18" />
+                                <Setter TargetName="dot" Property="Height" Value="18" />
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="dot" Property="Width" Value="18" />
+                                <Setter TargetName="dot" Property="Height" Value="18" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SeekSlider" TargetType="Slider">
+            <Setter Property="IsMoveToPointEnabled" Value="True" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Height="24" Background="Transparent">
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource SeekTrack}" Background="{StaticResource SeekFillBrush}"
+                                                  Command="Slider.DecreaseLarge" />
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource SeekThumb}" />
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource SeekTrack}" Background="#33F5F0F0" Command="Slider.IncreaseLarge" />
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="BigPlayButton" TargetType="Button" BasedOn="{StaticResource PlayButton}">
+            <Setter Property="Width" Value="72" />
+            <Setter Property="Height" Value="72" />
+            <Setter Property="FontSize" Value="30" />
+        </Style>
+
+        <Style x:Key="TransportButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Width" Value="56" />
+            <Setter Property="Height" Value="56" />
+            <Setter Property="FontSize" Value="26" />
+        </Style>
+
+        <Style x:Key="ModeButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Width" Value="44" />
+            <Setter Property="Height" Value="44" />
+            <Setter Property="FontSize" Value="20" />
+            <Setter Property="Foreground" Value="{StaticResource GrayBrush}" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <!-- DynamicBackground: back layer holds the previous gradient while the front one fades in. -->
+        <Border x:Name="bgBack" Background="{StaticResource VoidBrush}" />
+        <Border x:Name="bgFront" Opacity="0" />
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Top bar: collapse, "СЕЙЧАС ИГРАЕТ", track actions, queue toggle. -->
+            <Grid Margin="8,12,8,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="220" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="220" />
+                </Grid.ColumnDefinitions>
+                <Button Style="{StaticResource IconButton}" Content="&#xE70D;" FontSize="18" HorizontalAlignment="Left"
+                        ToolTip="Свернуть" Command="{Binding CloseCommand, ElementName=self}" />
+                <TextBlock Grid.Column="1" Text="СЕЙЧАС ИГРАЕТ" FontSize="12" FontWeight="Medium" Foreground="{StaticResource Blush70Brush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right"
+                            Visibility="{Binding HasTrack, Converter={StaticResource BoolToVis}}">
+                    <Button x:Name="likeButton" Content="&#xEB51;" Foreground="{StaticResource PinkBrush}" Command="{Binding LikeCurrentCommand}">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                <Setter Property="ToolTip" Value="Нравится" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding NowPlaying.IsLiked}" Value="True">
+                                        <Setter Property="Content" Value="&#xEB52;" />
+                                        <Setter Property="ToolTip" Value="Убрать из понравившихся" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button Content="&#xE896;" Command="{Binding DownloadCurrentCommand}">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                <Setter Property="Foreground" Value="{StaticResource GrayBrush}" />
+                                <Setter Property="ToolTip" Value="Скачать" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding NowPlaying.IsDownloading}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource PinkBrush}" />
+                                        <Setter Property="ToolTip" Value="Скачивается…" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding NowPlaying.IsDownloaded}" Value="True">
+                                        <Setter Property="Content" Value="&#xE930;" />
+                                        <Setter Property="Foreground" Value="{StaticResource BlushBrush}" />
+                                        <Setter Property="ToolTip" Value="Скачан" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Grid>
+                        <Button Style="{StaticResource IconButton}" Content="&#xE77B;" Foreground="{StaticResource BlushBrush}"
+                                ToolTip="Перейти к исполнителю" Command="{Binding ArtistOfCurrentCommand}"
+                                Visibility="{Binding ResolvingArtist, Converter={StaticResource InvBoolToVis}}" />
+                        <ctl:Spinner Width="22" Height="22" Stroke="{StaticResource PinkBrush}"
+                                     Visibility="{Binding ResolvingArtist, Converter={StaticResource BoolToVis}}" />
+                    </Grid>
+                    <ToggleButton x:Name="queueToggle" Style="{StaticResource IconToggle}" Content="&#xE8FD;" ToolTip="Очередь"
+                                  Margin="4,0,0,0" Click="OnQueueToggle" />
+                </StackPanel>
+            </Grid>
+
+            <Grid Grid.Row="1" x:Name="body">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- ExpandedPlayer column. -->
+                <Grid x:Name="playerColumn" Margin="32,8,32,24" MaxWidth="640"
+                      Visibility="{Binding HasTrack, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" MinHeight="140" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Grid x:Name="coverArea" SizeChanged="OnCoverAreaSizeChanged">
+                        <Ellipse x:Name="bloom" Width="320" Height="320" Fill="{StaticResource BloomBrush}" Opacity="0.06"
+                                 IsHitTestVisible="False" />
+                        <Grid x:Name="coverHost" Width="300" Height="300" RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <TransformGroup>
+                                    <ScaleTransform x:Name="snapScale" ScaleX="1" ScaleY="1" />
+                                    <ScaleTransform x:Name="breathScale" ScaleX="1" ScaleY="1" />
+                                </TransformGroup>
+                            </Grid.RenderTransform>
+                            <Border CornerRadius="12" Background="{StaticResource LayerBrush}" />
+                            <!-- 480 DIP decode covers the largest cover slot; the file on disk is shared with the 52px rows. -->
+                            <Border CornerRadius="12" svc:Cover.Size="480" svc:Cover.Fallback="{StaticResource EmoLogoBrush}"
+                                    svc:Cover.Source="{Binding NowPlaying}" />
+                            <Border CornerRadius="12" BorderBrush="#1FFFFFFF" BorderThickness="1" />
+                        </Grid>
+                    </Grid>
+
+                    <!-- Title / artist; the artist opens the artist page like the sheet action. -->
+                    <StackPanel Grid.Row="1" Margin="0,20,0,0">
+                        <TextBlock Text="{Binding NowPlaying.Title}" FontSize="24" FontWeight="Bold" Foreground="{StaticResource WhiteBrush}"
+                                   TextAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding NowPlaying.Title}" />
+                        <Button HorizontalAlignment="Center" Margin="0,4,0,0" Cursor="Hand" Command="{Binding ArtistOfCurrentCommand}"
+                                ToolTip="Перейти к исполнителю" Focusable="False">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <TextBlock x:Name="t" Text="{Binding NowPlaying.Artist}" FontSize="16" Foreground="{StaticResource White55Brush}"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="560" />
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="t" Property="Foreground" Value="{StaticResource BlushBrush}" />
+                                            <Setter TargetName="t" Property="TextDecorations" Value="Underline" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- Seek bar: the thumb follows the pointer; the seek lands on release only. -->
+                    <Grid Grid.Row="2" Margin="0,16,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Slider x:Name="seek" Style="{StaticResource SeekSlider}" Minimum="0"
+                                Maximum="{Binding Duration, Mode=OneWay}" Value="{Binding Position, Mode=OneWay}"
+                                PreviewMouseLeftButtonUp="OnSeekUp"
+                                LostMouseCapture="OnSeekLostCapture" ValueChanged="OnSeekValueChanged" />
+                        <TextBlock Grid.Row="1" Text="{Binding PositionText}" Style="{StaticResource BodySmallText}" HorizontalAlignment="Left" />
+                        <TextBlock Grid.Row="1" Text="{Binding DurationText}" Style="{StaticResource BodySmallText}" HorizontalAlignment="Right" />
+                    </Grid>
+
+                    <!-- Transport: shuffle · previous · play/pause · next · repeat. -->
+                    <Grid Grid.Row="3" Margin="0,8,0,0" HorizontalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="&#xE8B1;" Command="{Binding ToggleShuffleCommand}" Margin="0,0,20,0">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource ModeButton}">
+                                        <Setter Property="ToolTip" Value="Перемешивание выключено" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Shuffle}" Value="True">
+                                                <Setter Property="Foreground" Value="{StaticResource BlushBrush}" />
+                                                <Setter Property="ToolTip" Value="Перемешивание включено" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                            <Button Style="{StaticResource TransportButton}" Content="&#xE892;" ToolTip="Предыдущий"
+                                    Command="{Binding PreviousCommand}" Margin="0,0,12,0" />
+                            <Grid Width="80" Height="80">
+                                <Ellipse Width="80" Height="80" Fill="{StaticResource BlushPeachBrush}" Opacity="0.18" IsHitTestVisible="False" />
+                                <Button Style="{StaticResource BigPlayButton}" Content="{Binding PlayGlyph}" Command="{Binding PlayPauseCommand}"
+                                        ToolTip="Воспроизвести / пауза" />
+                                <ctl:Spinner Width="80" Height="80" Stroke="{StaticResource PinkBrush}" IsHitTestVisible="False"
+                                             Visibility="{Binding IsBuffering, Converter={StaticResource BoolToVis}}" />
+                            </Grid>
+                            <Button Style="{StaticResource TransportButton}" Content="&#xE893;" ToolTip="Следующий"
+                                    Command="{Binding NextCommand}" Margin="12,0,0,0" />
+                            <Button Content="{Binding RepeatGlyph}" ToolTip="{Binding RepeatTip}" Command="{Binding CycleRepeatCommand}"
+                                    Margin="20,0,0,0">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource ModeButton}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding RepeatOn}" Value="True">
+                                                <Setter Property="Foreground" Value="{StaticResource BlushBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Volume. -->
+                    <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
+                        <Button Style="{StaticResource IconButton}" Content="{Binding VolumeGlyph}" FontSize="16" Width="32" Height="32"
+                                Foreground="{StaticResource GrayBrush}" ToolTip="Без звука" Click="OnMuteClick" />
+                        <Slider Style="{StaticResource EmoSlider}" Width="180" Minimum="0" Maximum="100" Margin="8,0,0,0"
+                                VerticalAlignment="Center" Value="{Binding Volume, Mode=TwoWay}" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Nothing loaded yet. -->
+                <ContentControl Style="{StaticResource MessageState}" Tag="&#xE8D6;" Content="Ничего не играет"
+                                Visibility="{Binding HasTrack, Converter={StaticResource InvBoolToVis}}" />
+
+                <!-- Queue drawer as a side panel. -->
+                <Border x:Name="queuePanel" Grid.Column="1" Width="360" Margin="0,8,16,24" Background="#B3101014"
+                        BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="0,12,0,4">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" Margin="16,0,8,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="Очередь" Style="{StaticResource TitleMediumText}" />
+                                <TextBlock Text="{Binding QueueCountText}" Style="{StaticResource BodySmallText}"
+                                           Visibility="{Binding QueueCountText, Converter={StaticResource NotEmptyToVis}}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Style="{StaticResource TextButton}" Content="Очистить" Command="{Binding ClearQueueCommand}"
+                                    Visibility="{Binding QueueRows.Count, Converter={StaticResource NotEmptyToVis}}" />
+                        </Grid>
+                        <Grid>
+                            <ListBox x:Name="queueList" Style="{StaticResource PlainListBox}" ItemsSource="{Binding QueueRows}"
+                                     ItemTemplate="{StaticResource QueueRowTemplate}" ItemContainerStyle="{StaticResource RowItem}" />
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
+                                        Visibility="{Binding QueueRows.Count, Converter={StaticResource EmptyToVis}}">
+                                <TextBlock Text="&#xE8FD;" Style="{StaticResource IconText}" FontSize="56" Foreground="{StaticResource GrayBrush}" />
+                                <TextBlock Text="Очередь пуста" FontSize="14" Foreground="{StaticResource GrayBrush}" Margin="0,10,0,0"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Grid>
+                    </DockPanel>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

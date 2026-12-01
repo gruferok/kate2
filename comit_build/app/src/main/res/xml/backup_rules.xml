@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  K-02a / K-02b — backup exclusions for API < 31 (`android:fullBackupContent`).
+
+  This file is read ONLY on devices below API 31. From API 31 on the platform
+  reads `res/xml/data_extraction_rules.xml` instead (`android:dataExtractionRules`);
+  the two files deliberately carry the same exclusion list. Keeping one file for
+  both attributes was the original bug: a `<full-backup-content>` root is not a
+  `<data-extraction-rules>` document, so from API 31 on the platform had no rules
+  it could apply while the comment below claimed otherwise. How a rejected
+  document degrades is version- and transport-dependent (`5_V11` FIX-09), hence
+  test `#16`; what is certain is that this file is not the one that is read.
+
+  Excluded here:
+    * the VK session prefs and the cached Google FCM receipt (both are
+      long-lived credentials that would survive `adb backup` and cloud backup);
+    * the app settings blob (holds the bootstrap client_secret/refresh_token);
+    * the LAN pairing key ring (`lan_sync`) — `keyHex` is stored as plain hex,
+      and it authenticates playback commands to paired devices;
+    * the Room library database (`music_db` + its WAL/journal siblings) — the
+      library, playlists and listening history;
+    * the on-device debug log that is also exposed through FileProvider.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="user_session.xml" />
+    <exclude domain="sharedpref" path="vk_auth_cache.xml" />
+    <exclude domain="sharedpref" path="app_settings.xml" />
+    <exclude domain="sharedpref" path="vk_device_id.xml" />
+    <exclude domain="sharedpref" path="cache_recovery.xml" />
+    <exclude domain="sharedpref" path="lan_sync.xml" />
+    <!-- K-44: `playback_state.xml` is the queue snapshot (track ids + position),
+         i.e. listening history — the same class of data as the `music_db` rows
+         excluded below. Accepted by the leader after the reviews of V13
+         (`2_V14` §4.1, `5_V11` §5) and recorded as a separate registry entry so
+         it is a decision, not a side effect. -->
+    <exclude domain="sharedpref" path="playback_state.xml" />
+    <exclude domain="database" path="music_db" />
+    <exclude domain="database" path="music_db-wal" />
+    <exclude domain="database" path="music_db-shm" />
+    <exclude domain="database" path="music_db-journal" />
+    <exclude domain="file" path="app_log.txt" />
+</full-backup-content>

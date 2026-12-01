@@ -1,0 +1,19 @@
+<Application x:Class="Emo.Desktop.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ShutdownMode="OnMainWindowClose">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Themes/Theme.xaml" />
+                <ResourceDictionary Source="Themes/TrackRow.xaml" />
+                <!-- One dictionary per area, each holding implicit DataTemplates
+                     (DataType = page view model) that map a page to its view. -->
+                <ResourceDictionary Source="Views/SearchViews.xaml" />
+                <ResourceDictionary Source="Views/LibraryViews.xaml" />
+                <ResourceDictionary Source="Views/SyncViews.xaml" />
+                <ResourceDictionary Source="Views/SettingsViews.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

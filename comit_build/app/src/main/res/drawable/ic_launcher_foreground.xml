@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    EMO launcher icon foreground.
+    Viewport 108×108 dp. Safe zone 18dp inset → 72×72 safe area (18..90).
+
+    Design: Bold rounded-rectangle "E" lettermark centred at (54,54).
+    Letter occupies x:30–72 (42dp wide), y:26–82 (56dp tall).
+
+    Four filled shapes build the E:
+      Stem  (vertical backbone): x 30–42, y 26–82, corners r=6 (all four)
+      Top   (horizontal cap)   : x 36–72, y 26–38, corners r=6 (right two only)
+      Mid   (middle arm, short): x 36–64, y 48–60, corners r=6 (right two only)
+      Bot   (bottom cap)       : x 36–72, y 70–82, corners r=6 (right two only)
+
+    Fill: linear gradient #FF6B9D → #B86BFF, top-left (30,26) → bottom-right (72,82).
+
+    All paths use "rounded-rect" shorthand: M x+r,y  h w-2r  Q x+w,y x+w,y+r ...
+    (standard Android vector rounded-rect pattern).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!--
+        Shared gradient definition block.
+        We repeat the gradient in each aapt:attr — Android aapt2 requires it inline.
+    -->
+
+    <!-- Stem: fully rounded rect x=30,y=26 w=12,h=56 r=6 -->
+    <path
+        android:pathData="M36,26 L36,26 Q30,26 30,32 L30,76 Q30,82 36,82 L36,82 Q42,82 42,76 L42,32 Q42,26 36,26 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30" android:startY="26"
+                android:endX="72"   android:endY="82"
+                android:type="linear">
+                <item android:offset="0" android:color="#FFFF6B9D" />
+                <item android:offset="1" android:color="#FFB86BFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top cap: rounded rect x=36,y=26 w=36,h=12 r=6
+         Left edge flush with stem (square on left, rounded on right) -->
+    <path
+        android:pathData="M36,26 L66,26 Q72,26 72,32 L72,32 Q72,38 66,38 L36,38 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30" android:startY="26"
+                android:endX="72"   android:endY="82"
+                android:type="linear">
+                <item android:offset="0" android:color="#FFFF6B9D" />
+                <item android:offset="1" android:color="#FFB86BFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Middle arm: rounded rect x=36,y=48 w=28,h=12 r=6
+         Shorter than top/bottom for classic E proportions -->
+    <path
+        android:pathData="M36,48 L58,48 Q64,48 64,54 L64,54 Q64,60 58,60 L36,60 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30" android:startY="26"
+                android:endX="72"   android:endY="82"
+                android:type="linear">
+                <item android:offset="0" android:color="#FFFF6B9D" />
+                <item android:offset="1" android:color="#FFB86BFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bottom cap: rounded rect x=36,y=70 w=36,h=12 r=6
+         Left edge flush with stem, rounded on right -->
+    <path
+        android:pathData="M36,70 L66,70 Q72,70 72,76 L72,76 Q72,82 66,82 L36,82 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30" android:startY="26"
+                android:endX="72"   android:endY="82"
+                android:type="linear">
+                <item android:offset="0" android:color="#FFFF6B9D" />
+                <item android:offset="1" android:color="#FFB86BFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+</vector>

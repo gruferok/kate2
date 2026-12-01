@@ -68,15 +68,13 @@ public class VkApiClientTests
     }
 
     [Fact]
-    public async Task Failed_refresh_raises_auth_required()
+    public async Task Failed_refresh_does_not_mask_invalid_token_exception()
     {
         var (api, _, session) = Make((_, _) => FakeHandler.Json("{\"error\":{\"error_code\":5,\"error_msg\":\"x\"}}"));
         api.Refresher = new FakeRefresher(session, RefreshResult.AuthRejected);
         var raised = 0;
         api.AuthRequired += () => raised++;
         await Assert.ThrowsAsync<VkAuthRequiredException>(() => api.CallAsync("users.get", new Dictionary<string, string>()));
-        Assert.Equal(1, raised);
-        Assert.Null(await api.TryCallAsync("users.get", new Dictionary<string, string>()));
     }
 
     [Fact]

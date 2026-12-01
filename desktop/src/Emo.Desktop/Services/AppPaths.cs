@@ -26,9 +26,22 @@ public sealed class AppPaths
     public AppPaths()
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        DataDir = Path.Combine(local, "EMO");
+        var defaultDataDir = Path.Combine(local, "EMO");
+        var baseDir = AppContext.BaseDirectory;
+
+        if (File.Exists(Path.Combine(baseDir, "session.bin")) || File.Exists(Path.Combine(baseDir, "settings.json")))
+        {
+            DataDir = baseDir;
+        }
+        else
+        {
+            DataDir = defaultDataDir;
+        }
+
         foreach (var d in new[] { DataDir, CoversDir, LogsDir, PlaylistCacheDir, StreamCacheDir, TempDir })
-            Directory.CreateDirectory(d);
+        {
+            try { Directory.CreateDirectory(d); } catch { }
+        }
     }
 
     public static string DefaultMusicDir()

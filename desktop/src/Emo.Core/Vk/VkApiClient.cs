@@ -514,6 +514,7 @@ public sealed class VkApiClient
                     var img = err.TryGetProperty("captcha_img", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "" : "";
                     throw new VkCaptchaException(sid, img);
                 case 5:
+                case 1117:
                     throw new VkTokenInvalidException(msg);
                 default:
                     throw new VkApiException(code, msg);

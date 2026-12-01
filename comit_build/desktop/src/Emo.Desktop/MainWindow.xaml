@@ -1,0 +1,297 @@
+<Window x:Class="Emo.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:Emo.Desktop.ViewModels"
+        xmlns:svc="clr-namespace:Emo.Desktop.Services"
+        xmlns:ctl="clr-namespace:Emo.Desktop.Controls"
+        Title="EMO" Width="1200" Height="760" MinWidth="880" MinHeight="560"
+        Background="{StaticResource VoidBrush}" Foreground="{StaticResource WhiteBrush}"
+        FontFamily="{StaticResource UiFont}" FontSize="14"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
+        Icon="pack://application:,,,/Assets/emo.ico">
+
+    <!-- Cheap custom chrome: native resize/snap stay, only the title bar is ours. -->
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="36" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Grid x:Name="Root">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="36" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- ── Title bar ──────────────────────────────────────────────── -->
+        <Grid Grid.Row="0" Background="{StaticResource VoidBrush}">
+            <StackPanel Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+                <Image Source="{StaticResource EmoLogo}" Width="18" Height="18" />
+                <TextBlock Text="EMO" Margin="8,0,0,0" FontWeight="Bold" FontSize="13" Foreground="{StaticResource PinkBrush}" VerticalAlignment="Center" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="OnMinimize" ToolTip="Свернуть" />
+                <Button x:Name="MaxButton" Style="{StaticResource CaptionButton}" Content="&#xE922;" Click="OnMaximize" ToolTip="Развернуть" />
+                <Button Style="{StaticResource CloseCaptionButton}" Content="&#xE8BB;" Click="OnClose" ToolTip="Закрыть" />
+            </StackPanel>
+        </Grid>
+
+        <!-- ── Sidebar | content | queue ──────────────────────────────── -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="232" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Background="{StaticResource VoidBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,1,0">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="22,10,0,18">
+                        <Image Source="{StaticResource EmoLogo}" Width="34" Height="34" />
+                        <TextBlock Text="EMO" FontSize="26" FontWeight="Bold" Foreground="{StaticResource PinkBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel DockPanel.Dock="Bottom" Margin="10,8,10,14">
+                        <Border Height="1" Background="{StaticResource BorderBrush}" Margin="4,0,4,10" />
+                        <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{Binding OpenDevicesCommand}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE8EA;" Style="{StaticResource IconText}" Foreground="{StaticResource PinkBrush}" Width="24" />
+                                <TextBlock Text="Устройства" Margin="12,0,0,0" Foreground="{StaticResource GrayBrush}" FontWeight="Medium" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{x:Static vm:StorageSettingsViewModel.OpenCommand}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xEDA2;" Style="{StaticResource IconText}" Foreground="{StaticResource PinkBrush}" Width="24" />
+                                <TextBlock Text="Хранилище" Margin="12,0,0,0" Foreground="{StaticResource GrayBrush}" FontWeight="Medium" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Grid Margin="12,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="{Binding UserName, TargetNullValue='VK'}" Style="{StaticResource TitleSmallText}" />
+                                <TextBlock Text="аккаунт VK" Style="{StaticResource BodySmallText}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Style="{StaticResource IconButton}" Content="&#xF3B1;" FontSize="16" Foreground="{StaticResource GrayBrush}"
+                                    ToolTip="Выйти" Command="{Binding LogoutCommand}" />
+                        </Grid>
+                    </StackPanel>
+                    <StackPanel>
+                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE8FD;" Content="Моя музыка" GroupName="nav"
+                                     IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Library}" />
+                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE721;" Content="Поиск" GroupName="nav"
+                                     IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Search}" />
+                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xEB52;" Content="Понравившиеся" GroupName="nav"
+                                     IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Liked}" />
+                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE93C;" Content="Плейлисты" GroupName="nav"
+                                     IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Playlists}" />
+                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE734;" Content="Рекомендации" GroupName="nav"
+                                     IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Recommendations}" />
+                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE896;" Content="Загрузки" GroupName="nav"
+                                     IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Downloads}" />
+                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE716;" Content="Друзья" GroupName="nav"
+                                     IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Friends}" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- Content: the current page, resolved to its view by implicit DataTemplates. -->
+            <Grid Grid.Column="1">
+                <ContentControl Content="{Binding CurrentPage}" Focusable="False" />
+                <!-- "Перейти к исполнителю" resolution in flight: thin Pink bar at the top. -->
+                <ProgressBar VerticalAlignment="Top" IsIndeterminate="True" Height="2"
+                             Visibility="{Binding ResolvingArtist, Converter={StaticResource BoolToVis}}" />
+                <!-- Snackbar -->
+                <Border VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16,0,16,18" MaxWidth="560"
+                        Background="{StaticResource LayerBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
+                        CornerRadius="8" Padding="16,12" IsHitTestVisible="False"
+                        Visibility="{Binding ToastVisible, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="{Binding ToastText}" Foreground="{StaticResource WhiteBrush}" TextWrapping="Wrap" />
+                </Border>
+            </Grid>
+
+            <!-- Queue drawer (MusicPlayerScreen queue): Surface, titleLarge header, Blush "Очистить". -->
+            <Border Grid.Column="2" Width="340" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                    BorderThickness="1,0,0,0" Visibility="{Binding QueueOpen, Converter={StaticResource BoolToVis}}">
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="12,12,8,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Очередь" Style="{StaticResource TitleLargeText}" />
+                            <TextBlock Text="{Binding QueueCountText}" Style="{StaticResource BodySmallText}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Style="{StaticResource TextButton}" Content="Очистить" Command="{Binding ClearQueueCommand}" />
+                        <Button Grid.Column="2" Style="{StaticResource IconButton}" Content="&#xE711;" FontSize="14" Command="{Binding ToggleQueueCommand}" ToolTip="Закрыть" />
+                    </Grid>
+                    <Grid>
+                        <ListBox x:Name="QueueList" Style="{StaticResource PlainListBox}" ItemsSource="{Binding QueueRows}"
+                                 ItemTemplate="{StaticResource QueueRowTemplate}" ItemContainerStyle="{StaticResource RowItem}"
+                                 AllowDrop="True" PreviewMouseLeftButtonDown="OnQueueMouseDown" PreviewMouseMove="OnQueueMouseMove"
+                                 Drop="OnQueueDrop" />
+                        <ContentControl Style="{StaticResource MessageState}" Tag="&#xE8FD;" Content="Очередь пуста"
+                                        Visibility="{Binding QueueRows.Count, Converter={StaticResource EmptyToVis}}" />
+                    </Grid>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <!-- ── Transport bar (mini player look + full-player controls) ── -->
+        <Border Grid.Row="2" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+            <Grid Height="88" Margin="12,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" MinWidth="240" />
+                    <ColumnDefinition Width="2*" MaxWidth="640" />
+                    <ColumnDefinition Width="*" MinWidth="240" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Now playing: cover, title/artist, like -->
+                <Grid Grid.Column="0" DataContext="{Binding NowPlaying}" VerticalAlignment="Center"
+                      Visibility="{Binding DataContext.HasTrack, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="56" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="56" Height="56" CornerRadius="6" Background="{StaticResource LayerBrush}" />
+                    <Border Width="56" Height="56" CornerRadius="6" svc:Cover.Size="56" svc:Cover.Fallback="{StaticResource EmoLogoBrush}" svc:Cover.Source="{Binding}"
+                            Cursor="Hand" MouseLeftButtonUp="OnNowPlayingCoverClick" ToolTip="Сейчас играет" />
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Title}" Style="{StaticResource TitleSmallText}" />
+                        <TextBlock Text="{Binding Artist}" Style="{StaticResource BodySmallText}" Cursor="Hand"
+                                   MouseLeftButtonUp="OnArtistClick" ToolTip="Перейти к исполнителю" />
+                    </StackPanel>
+                    <Button x:Name="LikeButton" Grid.Column="3" Style="{StaticResource IconButton}" Foreground="{StaticResource PinkBrush}"
+                            Command="{Binding DataContext.LikeCurrentCommand, RelativeSource={RelativeSource AncestorType=Window}}">
+                        <Button.Content>
+                            <TextBlock>
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="&#xEB51;" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsLiked}" Value="True">
+                                                <Setter Property="Text" Value="&#xEB52;" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Button.Content>
+                    </Button>
+                </Grid>
+
+                <!-- Controls + seek -->
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <ToggleButton Style="{StaticResource IconToggle}" Content="&#xE8B1;" FontSize="18" ToolTip="Перемешать"
+                                      IsChecked="{Binding Shuffle, Mode=OneWay}" Command="{Binding ToggleShuffleCommand}" />
+                        <Button Style="{StaticResource IconButton}" Content="&#xE892;" Width="44" Height="44" FontSize="22" Margin="10,0,6,0"
+                                Command="{Binding PreviousCommand}" ToolTip="Предыдущий (Ctrl+←)" />
+                        <Grid Width="48" Height="48">
+                            <Button Style="{StaticResource PlayButton}" Width="48" Height="48" Content="{Binding PlayGlyph}"
+                                    Command="{Binding PlayPauseCommand}" ToolTip="Играть / пауза (пробел)" />
+                            <ctl:Spinner Width="48" Height="48" Stroke="{StaticResource PinkBrush}" IsHitTestVisible="False"
+                                         Visibility="{Binding IsBuffering, Converter={StaticResource BoolToVis}}" />
+                        </Grid>
+                        <Button Style="{StaticResource IconButton}" Content="&#xE893;" Width="44" Height="44" FontSize="22" Margin="6,0,10,0"
+                                Command="{Binding NextCommand}" ToolTip="Следующий (Ctrl+→)" />
+                        <ToggleButton Style="{StaticResource IconToggle}" Content="{Binding RepeatGlyph}" FontSize="18" ToolTip="{Binding RepeatTip}"
+                                      IsChecked="{Binding RepeatOn, Mode=OneWay}" Command="{Binding CycleRepeatCommand}" />
+                    </StackPanel>
+                    <Grid Margin="0,4,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="44" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="44" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding PositionText}" Style="{StaticResource BodySmallText}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        <Slider x:Name="SeekSlider" Grid.Column="1" Margin="8,0" Style="{StaticResource EmoSlider}" Minimum="0"
+                                Maximum="{Binding Duration}" Value="{Binding Position, Mode=OneWay}"
+                                Thumb.DragStarted="OnSeekDragStarted" Thumb.DragCompleted="OnSeekDragCompleted"
+                                PreviewMouseLeftButtonUp="OnSeekMouseUp" />
+                        <TextBlock Grid.Column="2" Text="{Binding DurationText}" Style="{StaticResource BodySmallText}" VerticalAlignment="Center" />
+                    </Grid>
+                </StackPanel>
+
+                <!-- Right: download, queue, volume -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Style="{StaticResource IconButton}" Content="&#xE896;" Foreground="{StaticResource GrayBrush}" ToolTip="Скачать"
+                            Command="{Binding DownloadCurrentCommand}" />
+                    <ToggleButton Style="{StaticResource IconToggle}" Content="&#xE8FD;" ToolTip="Очередь"
+                                  IsChecked="{Binding QueueOpen, Mode=OneWay}" Command="{Binding ToggleQueueCommand}" />
+                    <Button Style="{StaticResource IconButton}" Content="{Binding VolumeGlyph}" Foreground="{StaticResource GrayBrush}"
+                            Click="OnMuteClick" ToolTip="Звук" Margin="6,0,0,0" />
+                    <Slider Width="110" Style="{StaticResource EmoSlider}" Minimum="0" Maximum="100" VerticalAlignment="Center"
+                            Value="{Binding Volume, Mode=TwoWay}" />
+                </StackPanel>
+
+                <!-- Thin progress on top, like the mobile mini player. -->
+                <ProgressBar Grid.ColumnSpan="3" VerticalAlignment="Top" Height="2" Margin="-12,-1,-12,0"
+                             Minimum="0" Maximum="{Binding Duration}" Value="{Binding Position, Mode=OneWay}" />
+            </Grid>
+        </Border>
+
+        <!-- ── Login overlay (LoginScreen.kt) ─────────────────────────── -->
+        <Grid Grid.Row="1" Grid.RowSpan="2" Background="{StaticResource VoidBrush}"
+              Visibility="{Binding IsLoggedIn, Converter={StaticResource InvBoolToVis}}" DataContext="{Binding Login}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Width="380" Margin="0,48,0,32" HorizontalAlignment="Center">
+                    <TextBlock Text="EMO" FontSize="45" FontWeight="Bold" Foreground="{StaticResource PinkBrush}" HorizontalAlignment="Center" />
+                    <TextBlock Text="вход в VK" FontSize="16" Foreground="{StaticResource GrayBrush}" HorizontalAlignment="Center" />
+                    <Border Height="36" />
+
+                    <!-- Busy -->
+                    <StackPanel Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" HorizontalAlignment="Center">
+                        <ctl:Spinner Stroke="{StaticResource PinkBrush}" />
+                        <TextBlock Text="Подключаемся к VK..." Foreground="{StaticResource GrayBrush}" Margin="0,12,0,0" HorizontalAlignment="Center" />
+                    </StackPanel>
+
+                    <!-- Credentials -->
+                    <StackPanel Visibility="{Binding IsCredentials, Converter={StaticResource BoolToVis}}">
+                        <TextBox Style="{StaticResource LoginTextBox}" Tag="Телефон или email" Text="{Binding LoginText, UpdateSourceTrigger=PropertyChanged}" />
+                        <Grid Margin="0,12,0,0">
+                            <PasswordBox x:Name="PasswordInput" PasswordChanged="OnPasswordChanged" KeyDown="OnLoginKeyDown" />
+                            <TextBlock x:Name="PasswordHint" Text="Пароль" Foreground="{StaticResource GrayBrush}" Margin="16,0,0,0" FontSize="15"
+                                       VerticalAlignment="Center" IsHitTestVisible="False" />
+                        </Grid>
+                        <TextBlock Text="{Binding Error}" Foreground="{StaticResource DangerBrush}" FontSize="12" TextAlignment="Center" TextWrapping="Wrap"
+                                   Margin="0,8,0,0" Visibility="{Binding Error, Converter={StaticResource NotEmptyToVis}}" />
+                        <Button Style="{StaticResource PrimaryButton}" Content="ВОЙТИ" Margin="0,20,0,0" Command="{Binding SubmitCommand}" />
+                        <TextBlock Text="Логин и пароль улетают только на oauth.vk.com — мы их не сохраняем." FontSize="12"
+                                   Foreground="{StaticResource GrayBrush}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,12,0,0" />
+                    </StackPanel>
+
+                    <!-- 2FA code -->
+                    <StackPanel Visibility="{Binding IsCode, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="Подтверждение входа" FontSize="16" FontWeight="Medium" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding CodeHint}" FontSize="12" Foreground="{StaticResource GrayBrush}" HorizontalAlignment="Center" Margin="0,8,0,16" />
+                        <TextBox Style="{StaticResource LoginTextBox}" Tag="Код" Text="{Binding Code, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnLoginKeyDown" />
+                        <TextBlock Text="{Binding Error}" Foreground="{StaticResource DangerBrush}" FontSize="12" TextAlignment="Center" TextWrapping="Wrap"
+                                   Margin="0,8,0,0" Visibility="{Binding Error, Converter={StaticResource NotEmptyToVis}}" />
+                        <Button Style="{StaticResource PrimaryButton}" Content="ОТПРАВИТЬ" Margin="0,16,0,0" Command="{Binding SubmitCommand}" />
+                        <Button Style="{StaticResource TextButton}" Foreground="{StaticResource GrayBrush}" Content="Отмена" Margin="0,8,0,0"
+                                HorizontalAlignment="Center" Command="{Binding CancelCommand}" />
+                    </StackPanel>
+
+                    <!-- Captcha -->
+                    <StackPanel Visibility="{Binding IsCaptcha, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="VK хочет убедиться что ты — человек" FontSize="16" FontWeight="Medium" HorizontalAlignment="Center" />
+                        <Border Background="White" CornerRadius="8" Padding="8" Height="70" Margin="0,12,0,12">
+                            <Image Source="{Binding CaptchaImage}" Stretch="Uniform" />
+                        </Border>
+                        <TextBox Style="{StaticResource LoginTextBox}" Tag="Что на картинке" Text="{Binding CaptchaKey, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnLoginKeyDown" />
+                        <TextBlock Text="{Binding Error}" Foreground="{StaticResource DangerBrush}" FontSize="12" TextAlignment="Center" TextWrapping="Wrap"
+                                   Margin="0,8,0,0" Visibility="{Binding Error, Converter={StaticResource NotEmptyToVis}}" />
+                        <Button Style="{StaticResource PrimaryButton}" Content="ПРОДОЛЖИТЬ" Margin="0,16,0,0" Command="{Binding SubmitCommand}" />
+                        <Button Style="{StaticResource TextButton}" Foreground="{StaticResource GrayBrush}" Content="Отмена" Margin="0,8,0,0"
+                                HorizontalAlignment="Center" Command="{Binding CancelCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</Window>

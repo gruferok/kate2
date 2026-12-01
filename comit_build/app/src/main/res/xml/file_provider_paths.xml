@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only the log file is shareable. Earlier `path="."` exposed the
+         whole filesDir tree, so any app that received the share Intent
+         could request a URI for any file we ever wrote there. -->
+    <files-path name="logs" path="app_log.txt" />
+</paths>
