@@ -108,11 +108,15 @@ public sealed class VkTokenRefresher : ITokenRefresher
 
             var first = await RefreshViaReceiptAsync(s.AccessToken, forceFreshReceipt: false, ct).ConfigureAwait(false);
             if (first == PathResult.Ok) return RefreshResult.Success;
-            if (first == PathResult.NetworkFailed) sawNetwork = true;
             if (Superseded(s.AccessToken))
                 return _session.Current.HasToken ? RefreshResult.Success : RefreshResult.AuthRejected;
-            // Most common failure: a receipt Google invalidated server-side.
-            _log.W(Tag, "first receipt refresh failed; reissuing receipt");
+            if (first == PathResult.NetworkFailed)
+            {
+                // Transient transport trouble: preserve the cached GCM aid/receipt.
+                return RefreshResult.TransientFailure;
+            }
+            // VK rejected the cached receipt: clear and reissue once.
+            _log.W(Tag, "first receipt refresh rejected; reissuing receipt");
             ClearReceipt();
             var second = await RefreshViaReceiptAsync(s.AccessToken, forceFreshReceipt: true, ct).ConfigureAwait(false);
             if (second == PathResult.Ok) return RefreshResult.Success;

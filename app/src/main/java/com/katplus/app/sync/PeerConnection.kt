@@ -8,7 +8,10 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.BufferedInputStream
 import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -91,6 +94,7 @@ class PeerConnection(
     private val closed = AtomicBoolean(false)
     private var writerJob: Job? = null
     private val cmdCounter = AtomicLong(0)
+    private val bufferedInput: BufferedInputStream by lazy { socket.getInputStream().buffered() }
 
     fun nextCommandId(): String = "a${cmdCounter.incrementAndGet()}"
 
@@ -139,7 +143,7 @@ class PeerConnection(
         if (channel != null && phase == Phase.READY) sendSigned(m) else sendPlain(m)
     }
 
-    fun readLine(): String? = readLineLimited(socket.getInputStream())
+    fun readLine(): String? = readLineLimited(bufferedInput)
 
     val isClosed: Boolean get() = closed.get()
 
@@ -148,9 +152,12 @@ class PeerConnection(
         phase = Phase.CLOSED
         outbox.close()
         // Give the writer a moment to push a final error/bye line.
-        Thread {
-            try { Thread.sleep(200) } catch (_: InterruptedException) {}
-            runCatching { socket.close() }
-        }.start()
+        closeScheduler.schedule({ runCatching { socket.close() } }, 200, TimeUnit.MILLISECONDS)
+    }
+
+    private companion object {
+        val closeScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "lan-sync-close").apply { isDaemon = true }
+        }
     }
 }

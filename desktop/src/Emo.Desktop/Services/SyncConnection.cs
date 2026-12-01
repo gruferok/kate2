@@ -204,7 +204,10 @@ internal sealed class SyncConnection
         var tcs = new TaskCompletionSource<ResultMsg>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
         Send(build(id));
-        var done = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
+        using var delayCts = new CancellationTokenSource();
+        var delayTask = Task.Delay(timeoutMs, delayCts.Token);
+        var done = await Task.WhenAny(tcs.Task, delayTask).ConfigureAwait(false);
+        if (done == tcs.Task) delayCts.Cancel();
         _pending.Remove(id);
         return done == tcs.Task ? tcs.Task.Result : null;
     }

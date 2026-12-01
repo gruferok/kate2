@@ -72,6 +72,17 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE id = :id")
     suspend fun getTrackById(id: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE id IN (:ids)")
+    suspend fun getTracksByIdsRaw(ids: List<String>): List<TrackEntity>
+
+    @Transaction
+    suspend fun getTracksByIds(ids: List<String>): List<TrackEntity> {
+        if (ids.isEmpty()) return emptyList()
+        val distinct = ids.distinct()
+        if (distinct.size <= 500) return getTracksByIdsRaw(distinct)
+        return distinct.chunked(500).flatMap { getTracksByIdsRaw(it) }
+    }
+
     @Query("SELECT * FROM tracks")
     fun getAllTracks(): Flow<List<TrackEntity>>
 
@@ -142,7 +153,15 @@ interface TrackDao {
 
     /** Bulk lookup used to overlay locally-stored custom covers onto network results. */
     @Query("SELECT id, customCoverPath FROM tracks WHERE id IN (:ids) AND customCoverPath IS NOT NULL")
-    suspend fun getCustomCoversByIds(ids: List<String>): List<TrackCoverRow>
+    suspend fun getCustomCoversByIdsRaw(ids: List<String>): List<TrackCoverRow>
+
+    @Transaction
+    suspend fun getCustomCoversByIds(ids: List<String>): List<TrackCoverRow> {
+        if (ids.isEmpty()) return emptyList()
+        val distinct = ids.distinct()
+        if (distinct.size <= 500) return getCustomCoversByIdsRaw(distinct)
+        return distinct.chunked(500).flatMap { getCustomCoversByIdsRaw(it) }
+    }
 
     /**
      * Removes pseudo-track rows whose id is actually a URL (created by

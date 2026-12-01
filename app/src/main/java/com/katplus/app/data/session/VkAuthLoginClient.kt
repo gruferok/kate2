@@ -124,6 +124,8 @@ class VkAuthLoginClient @Inject constructor(
                 }
                 parseResponse(body)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "login: network failure", e)
             LoginOutcome.IoFailure(e.message ?: e.javaClass.simpleName)

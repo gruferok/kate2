@@ -31,6 +31,11 @@ class MockMusicRepository : MusicRepository {
     override suspend fun getTrackById(trackId: String): TrackObject? =
         mockTracks.find { it.id == trackId }
 
+    override suspend fun getTracksByIds(ids: List<String>): List<TrackObject> {
+        val byId = mockTracks.associateBy { it.id }
+        return ids.mapNotNull { byId[it] }
+    }
+
     override fun getSavedTracks(): Flow<List<TrackObject>> = flowOf(mockTracks)
 
     override suspend fun saveTrack(track: TrackObject) { /* mock */ }
@@ -116,7 +121,7 @@ class MockMusicRepository : MusicRepository {
 
     override suspend fun reorderLiked(newOrder: List<String>) { /* mock */ }
 
-    override suspend fun reorderLibrary(newOrder: List<String>) { /* mock */ }
+    override suspend fun reorderLibrary(newOrder: List<String>, movedTrackId: String?) { /* mock */ }
 
     override suspend fun reorderPlaylistTracks(playlistId: String, newOrder: List<String>) { /* mock */ }
 }

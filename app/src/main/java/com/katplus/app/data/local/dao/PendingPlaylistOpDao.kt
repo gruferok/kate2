@@ -27,4 +27,7 @@ interface PendingPlaylistOpDao {
      */
     @Query("DELETE FROM pending_playlist_ops WHERE trackId = :trackId AND playlistId = :playlistId AND op = :op")
     suspend fun deleteMatching(trackId: String, playlistId: String, op: String)
+
+    @Query("DELETE FROM pending_playlist_ops")
+    suspend fun deleteAll()
 }

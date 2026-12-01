@@ -37,13 +37,15 @@ public sealed class ImageCache
     private readonly string _dir;
     private readonly ILog _log;
     private readonly SemaphoreSlim _network = new(4);
-    // Touched only on the UI thread.
+    private readonly object _sync = new();
     private readonly Dictionary<string, Task<BitmapSource?>> _inflight = new();
+    private readonly Dictionary<string, Task<FetchResult>> _inflightFiles = new();
     // url → Environment.TickCount64 before which it isn't retried (long.MaxValue:
     // never again this session). A plain "failed" set used to blank every cover
     // for the whole session after an offline start.
     private readonly Dictionary<string, long> _retryAfter = new();
     private const long TransientBackoffMs = 2 * 60 * 1000;
+    private const int MaxRetryEntries = 1000;
 
     private enum FetchResult { Ok, Transient, Permanent }
     private readonly LinkedList<(string Key, BitmapSource Bitmap, long Bytes)> _lru = new();
@@ -67,20 +69,31 @@ public sealed class ImageCache
 
     public BitmapSource? TryGetMemory(string key, int px)
     {
-        if (!_index.TryGetValue($"{key}|{px}", out var node)) return null;
-        _lru.Remove(node);
-        _lru.AddFirst(node);
-        return node.Value.Bitmap;
+        lock (_sync)
+        {
+            if (!_index.TryGetValue($"{key}|{px}", out var node)) return null;
+            _lru.Remove(node);
+            _lru.AddFirst(node);
+            return node.Value.Bitmap;
+        }
     }
 
     public Task<BitmapSource?> GetAsync(string? url, string key, int px)
     {
         var mk = $"{key}|{px}";
-        if (TryGetMemory(key, px) is { } hit) return Task.FromResult<BitmapSource?>(hit);
-        if (_inflight.TryGetValue(mk, out var running)) return running;
-        var task = LoadAsync(url, key, px, mk);
-        if (!task.IsCompleted) _inflight[mk] = task;
-        return task;
+        lock (_sync)
+        {
+            if (_index.TryGetValue(mk, out var node))
+            {
+                _lru.Remove(node);
+                _lru.AddFirst(node);
+                return Task.FromResult<BitmapSource?>(node.Value.Bitmap);
+            }
+            if (_inflight.TryGetValue(mk, out var running)) return running;
+            var task = LoadAsync(url, key, px, mk);
+            if (!task.IsCompleted) _inflight[mk] = task;
+            return task;
+        }
     }
 
     /// <summary>Ensures the original is on disk (for the media overlay thumbnail) without decoding.</summary>
@@ -89,11 +102,54 @@ public sealed class ImageCache
         var path = PathFor(key);
         if (File.Exists(path)) return path;
         if (string.IsNullOrEmpty(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return null;
-        return await DownloadToDiskAsync(url, path) == FetchResult.Ok ? path : null;
+        return await DownloadToDiskDedupedAsync(url, path).ConfigureAwait(false) == FetchResult.Ok ? path : null;
     }
 
-    private bool IsBackedOff(string url) =>
-        _retryAfter.TryGetValue(url, out var until) && Environment.TickCount64 < until;
+    private bool IsBackedOff(string url)
+    {
+        lock (_sync)
+        {
+            return _retryAfter.TryGetValue(url, out var until) && Environment.TickCount64 < until;
+        }
+    }
+
+    private void RecordBackoff(string url, FetchResult r)
+    {
+        var now = Environment.TickCount64;
+        lock (_sync)
+        {
+            if (_retryAfter.Count > MaxRetryEntries)
+            {
+                var expired = _retryAfter.Where(kv => kv.Value != long.MaxValue && kv.Value <= now).Select(kv => kv.Key).ToList();
+                foreach (var k in expired) _retryAfter.Remove(k);
+                if (_retryAfter.Count > MaxRetryEntries * 2) _retryAfter.Clear();
+            }
+            _retryAfter[url] = r == FetchResult.Permanent ? long.MaxValue : now + TransientBackoffMs;
+        }
+    }
+
+    private Task<FetchResult> DownloadToDiskDedupedAsync(string url, string path)
+    {
+        lock (_sync)
+        {
+            if (_inflightFiles.TryGetValue(path, out var existing)) return existing;
+            var task = DownloadToDiskTrackedAsync(url, path);
+            if (!task.IsCompleted) _inflightFiles[path] = task;
+            return task;
+        }
+    }
+
+    private async Task<FetchResult> DownloadToDiskTrackedAsync(string url, string path)
+    {
+        try
+        {
+            return await DownloadToDiskAsync(url, path).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_sync) _inflightFiles.Remove(path);
+        }
+    }
 
     private async Task<BitmapSource?> LoadAsync(string? url, string key, int px, string mk)
     {
@@ -103,15 +159,15 @@ public sealed class ImageCache
             var bmp = File.Exists(path) ? await Task.Run(() => DecodeFile(path, px)) : null;
             if (bmp == null && !string.IsNullOrEmpty(url) && url.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !IsBackedOff(url))
             {
-                var r = await DownloadToDiskAsync(url, path);
+                var r = await DownloadToDiskDedupedAsync(url, path);
                 if (r == FetchResult.Ok)
                 {
-                    _retryAfter.Remove(url);
+                    lock (_sync) _retryAfter.Remove(url);
                     bmp = await Task.Run(() => DecodeFile(path, px));
                 }
                 else
                 {
-                    _retryAfter[url] = r == FetchResult.Permanent ? long.MaxValue : Environment.TickCount64 + TransientBackoffMs;
+                    RecordBackoff(url, r);
                 }
             }
             if (bmp != null) Remember(mk, bmp);
@@ -124,7 +180,7 @@ public sealed class ImageCache
         }
         finally
         {
-            _inflight.Remove(mk);
+            lock (_sync) _inflight.Remove(mk);
         }
     }
 
@@ -184,6 +240,11 @@ public sealed class ImageCache
             bi.Freeze();
             return bi;
         }
+        catch (IOException io) when ((io.HResult & 0xFFFF) is 32 or 33)
+        {
+            // Transient Windows sharing/lock violation — leave the file intact.
+            return null;
+        }
         catch (Exception)
         {
             // Corrupt partial file from an interrupted write: drop it so the
@@ -195,16 +256,19 @@ public sealed class ImageCache
 
     private void Remember(string mk, BitmapSource bmp)
     {
-        if (_index.ContainsKey(mk)) return;
-        var bytes = (long)bmp.PixelWidth * bmp.PixelHeight * 4;
-        var node = _lru.AddFirst((mk, bmp, bytes));
-        _index[mk] = node;
-        _bytes += bytes;
-        while (_bytes > MemoryBudgetBytes && _lru.Last is { } last)
+        lock (_sync)
         {
-            _lru.RemoveLast();
-            _index.Remove(last.Value.Key);
-            _bytes -= last.Value.Bytes;
+            if (_index.ContainsKey(mk)) return;
+            var bytes = (long)bmp.PixelWidth * bmp.PixelHeight * 4;
+            var node = _lru.AddFirst((mk, bmp, bytes));
+            _index[mk] = node;
+            _bytes += bytes;
+            while (_bytes > MemoryBudgetBytes && _lru.Last is { } last)
+            {
+                _lru.RemoveLast();
+                _index.Remove(last.Value.Key);
+                _bytes -= last.Value.Bytes;
+            }
         }
     }
 

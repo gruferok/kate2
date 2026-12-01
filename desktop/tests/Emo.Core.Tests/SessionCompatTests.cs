@@ -118,6 +118,15 @@ public class SessionCompatTests
     }
 
     [Fact]
+    public void Zero_user_id_is_normalized_to_null_and_token_is_trimmed()
+    {
+        var result = SessionCompat.Read(Utf8(@"{""access_token"":""  tok_trim  "",""user_id"":""0""}"));
+        Assert.NotNull(result);
+        Assert.Equal("tok_trim", result.Data.AccessToken);
+        Assert.Null(result.Data.UserId);
+    }
+
+    [Fact]
     public void Partial_session_keeps_the_rest_at_defaults()
     {
         var result = SessionCompat.Read(Utf8(@"{""access_token"":""tok""}"));

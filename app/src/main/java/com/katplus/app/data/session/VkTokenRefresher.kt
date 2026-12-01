@@ -78,6 +78,8 @@ class VkTokenRefresher @Inject constructor(
                     Log.d(TAG, "refreshFromOfficialApp: ok")
                 }
                 Result.success(snapshot)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "refreshFromOfficialApp failed", e)
                 Result.failure(e)

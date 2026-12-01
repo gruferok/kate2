@@ -45,25 +45,25 @@ public static class TrackRowBehavior
     private static void OnIsEnabledChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not UIElement el) return;
+        el.MouseLeftButtonDown -= OnMouseDown;
+        el.MouseRightButtonUp -= OnRightUp;
         if (e.NewValue is true)
         {
             el.MouseLeftButtonDown += OnMouseDown;
             el.MouseRightButtonUp += OnRightUp;
         }
-        else
-        {
-            el.MouseLeftButtonDown -= OnMouseDown;
-            el.MouseRightButtonUp -= OnRightUp;
-        }
     }
 
     private static void OnMenuButtonChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d is ButtonBase b && e.NewValue is true)
-            b.Click += (s, _) =>
-            {
-                if (s is FrameworkElement fe && fe.DataContext is TrackRow row) ShowMenu(fe, row);
-            };
+        if (d is not ButtonBase b) return;
+        b.Click -= OnMenuButtonClick;
+        if (e.NewValue is true) b.Click += OnMenuButtonClick;
+    }
+
+    private static void OnMenuButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is TrackRow row) ShowMenu(fe, row);
     }
 
     private static void OnMouseDown(object sender, MouseButtonEventArgs e)

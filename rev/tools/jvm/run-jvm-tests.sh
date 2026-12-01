@@ -61,6 +61,8 @@ PROD=(
     app/src/main/java/com/katplus/app/data/session/SessionTokens.kt
     app/src/main/java/com/katplus/app/data/session/LoginErrorRules.kt
     app/src/main/java/com/katplus/app/data/session/SilentRefreshCoordinator.kt
+    app/src/main/java/com/katplus/app/data/session/TokenInputParser.kt
+    app/src/main/java/com/katplus/app/data/session/LivenessProbeGate.kt
     app/src/main/java/com/katplus/app/data/storage/LibraryLayout.kt
     app/src/main/java/com/katplus/app/data/storage/Mp3Encoder.kt
     app/src/main/java/com/katplus/app/service/MediaCommandBus.kt
@@ -91,6 +93,8 @@ TESTS=(
     app/src/test/java/com/katplus/app/data/session/SessionTokensTest.kt
     app/src/test/java/com/katplus/app/data/session/LoginErrorRulesTest.kt
     app/src/test/java/com/katplus/app/data/session/SilentRefreshCoordinatorTest.kt
+    app/src/test/java/com/katplus/app/data/session/TokenInputParserTest.kt
+    app/src/test/java/com/katplus/app/data/session/LivenessProbeGateTest.kt
     app/src/test/java/com/katplus/app/data/storage/LibraryLayoutTest.kt
     app/src/test/java/com/katplus/app/service/MediaCommandBusTest.kt
     app/src/test/java/com/katplus/app/ui/music/RepeatMirrorTest.kt
@@ -116,6 +120,8 @@ TEST_CLASSES=(
     com.katplus.app.data.session.SessionTokensTest
     com.katplus.app.data.session.LoginErrorRulesTest
     com.katplus.app.data.session.SilentRefreshCoordinatorTest
+    com.katplus.app.data.session.TokenInputParserTest
+    com.katplus.app.data.session.LivenessProbeGateTest
     com.katplus.app.data.storage.LibraryLayoutTest
     com.katplus.app.service.MediaCommandBusTest
     com.katplus.app.ui.music.RepeatMirrorTest

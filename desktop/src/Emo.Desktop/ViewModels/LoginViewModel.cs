@@ -10,8 +10,7 @@ public enum LoginStep { Credentials, Code, Captcha }
 
 /// <summary>
 /// Login state machine UI (LoginScreen.kt): credentials → optional 2FA code →
-/// optional captcha. The password lives here only for the duration of the
-/// flow and is wiped on success or cancel.
+/// optional captcha, plus fallback token paste (raw token or oauth.vk.com/blank.html#...).
 /// </summary>
 public sealed class LoginViewModel : ObservableObject
 {
@@ -20,6 +19,8 @@ public sealed class LoginViewModel : ObservableObject
     private string _login = "";
     private string _code = "";
     private string _captchaKey = "";
+    private string _tokenInput = "";
+    private bool _showTokenLogin;
     private string? _error;
     private string? _codeHint;
     private bool _isBusy;
@@ -30,13 +31,23 @@ public sealed class LoginViewModel : ObservableObject
     {
         _main = main;
         SubmitCommand = new AsyncCommand(SubmitAsync);
+        VerifyTokenCommand = new AsyncCommand(VerifyTokenAsync);
+        ToggleTokenLoginCommand = new RelayCommand(() =>
+        {
+            Error = null;
+            ShowTokenLogin = !ShowTokenLogin;
+        });
         CancelCommand = new RelayCommand(() => Reset(null));
     }
+
+    public event Action? PasswordCleared;
 
     /// <summary>Set from the PasswordBox (it can't be bound, by design).</summary>
     public string Password { get; set; } = "";
 
     public ICommand SubmitCommand { get; }
+    public ICommand VerifyTokenCommand { get; }
+    public ICommand ToggleTokenLoginCommand { get; }
     public ICommand CancelCommand { get; }
 
     public LoginStep Step
@@ -45,19 +56,30 @@ public sealed class LoginViewModel : ObservableObject
         private set
         {
             if (!Set(ref _step, value)) return;
-            OnPropertyChanged(nameof(IsCredentials));
-            OnPropertyChanged(nameof(IsCode));
-            OnPropertyChanged(nameof(IsCaptcha));
+            NotifyStepProps();
+        }
+    }
+
+    public bool ShowTokenLogin
+    {
+        get => _showTokenLogin;
+        private set
+        {
+            if (!Set(ref _showTokenLogin, value)) return;
+            NotifyStepProps();
         }
     }
 
     public bool IsCredentials => _step == LoginStep.Credentials && !_isBusy;
+    public bool IsPasswordLogin => IsCredentials && !_showTokenLogin;
+    public bool IsTokenLogin => IsCredentials && _showTokenLogin;
     public bool IsCode => _step == LoginStep.Code && !_isBusy;
     public bool IsCaptcha => _step == LoginStep.Captcha && !_isBusy;
 
     public string LoginText { get => _login; set => Set(ref _login, value); }
     public string Code { get => _code; set => Set(ref _code, value); }
     public string CaptchaKey { get => _captchaKey; set => Set(ref _captchaKey, value); }
+    public string TokenInput { get => _tokenInput; set => Set(ref _tokenInput, value); }
     public string? Error { get => _error; private set => Set(ref _error, value); }
     public string? CodeHint { get => _codeHint; private set => Set(ref _codeHint, value); }
     public BitmapSource? CaptchaImage { get => _captchaImage; private set => Set(ref _captchaImage, value); }
@@ -68,22 +90,50 @@ public sealed class LoginViewModel : ObservableObject
         private set
         {
             if (!Set(ref _isBusy, value)) return;
-            OnPropertyChanged(nameof(IsCredentials));
-            OnPropertyChanged(nameof(IsCode));
-            OnPropertyChanged(nameof(IsCaptcha));
+            NotifyStepProps();
         }
+    }
+
+    private void NotifyStepProps()
+    {
+        OnPropertyChanged(nameof(IsCredentials));
+        OnPropertyChanged(nameof(IsPasswordLogin));
+        OnPropertyChanged(nameof(IsTokenLogin));
+        OnPropertyChanged(nameof(IsCode));
+        OnPropertyChanged(nameof(IsCaptcha));
     }
 
     public void Reset(string? message)
     {
         Password = "";
+        PasswordCleared?.Invoke();
         Code = "";
         CaptchaKey = "";
+        TokenInput = "";
+        _showTokenLogin = false;
         CaptchaImage = null;
         _captchaSid = null;
         IsBusy = false;
         Step = LoginStep.Credentials;
         Error = message;
+        NotifyStepProps();
+    }
+
+    private async Task VerifyTokenAsync()
+    {
+        if (IsBusy) return;
+        Error = null;
+        IsBusy = true;
+        LoginOutcome outcome;
+        try
+        {
+            outcome = await _main.Services.Auth.VerifyTokenAsync(_tokenInput);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+        await HandleOutcomeAsync(outcome);
     }
 
     private async Task SubmitAsync()
@@ -112,7 +162,11 @@ public sealed class LoginViewModel : ObservableObject
         {
             IsBusy = false;
         }
+        await HandleOutcomeAsync(outcome);
+    }
 
+    private async Task HandleOutcomeAsync(LoginOutcome outcome)
+    {
         switch (outcome)
         {
             case LoginOutcome.Success:
@@ -120,6 +174,9 @@ public sealed class LoginViewModel : ObservableObject
                 _main.OnLoggedIn();
                 break;
             case LoginOutcome.NeedCode c:
+                _captchaSid = null;
+                CaptchaKey = "";
+                CaptchaImage = null;
                 CodeHint = !string.IsNullOrWhiteSpace(c.PhoneMask)
                     ? $"Код отправлен на {c.PhoneMask}"
                     : c.ValidationType == "2fa_app"
@@ -132,7 +189,11 @@ public sealed class LoginViewModel : ObservableObject
                 _captchaSid = cap.CaptchaSid;
                 CaptchaKey = "";
                 Step = LoginStep.Captcha;
-                CaptchaImage = await LoadCaptchaAsync(_main, cap.CaptchaImg);
+                var img = await LoadCaptchaAsync(_main, cap.CaptchaImg);
+                if (_step == LoginStep.Captcha && _captchaSid == cap.CaptchaSid)
+                {
+                    CaptchaImage = img;
+                }
                 break;
             case LoginOutcome.WrongCredentials w:
                 Error = w.Message;

@@ -250,6 +250,9 @@ class Mp3Transcoder @Inject constructor(
                 appLogger.i(TAG, "transcode: ${source.name} (${source.length()}B) -> ${dest.name} (${dest.length()}B)")
             }
             ok
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            runCatching { part.delete() }
+            throw e
         } catch (e: Exception) {
             appLogger.w(TAG, "transcode failed for ${source.name}: ${e.message}")
             runCatching { part.delete() }

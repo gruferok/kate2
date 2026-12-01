@@ -73,6 +73,8 @@ public sealed class SyncService : ObservableObject, IDisposable
     private SyncPrompt? _prompt;
     private string _listenStatus = "";
     private bool _uiVisible;
+    private readonly EventHandler _exitHandler;
+    private readonly NetworkAddressChangedEventHandler _netChangeHandler;
 
     private SyncService(MainViewModel main)
     {
@@ -94,12 +96,14 @@ public sealed class SyncService : ObservableObject, IDisposable
         }
         RecomputeWork();
 
+        _exitHandler = (_, _) => Dispose();
+        _netChangeHandler = (_, _) => _nicDirty = true;
         _main.PropertyChanged += OnMainPropertyChanged;
         _main.Queue.Changed += ScheduleChange;
         _player.StateChanged += OnLocalPlayerState;
         _player.Opened += OnPlayerOpened;
-        if (Application.Current != null) Application.Current.Exit += (_, _) => Dispose();
-        NetworkChange.NetworkAddressChanged += (_, _) => _nicDirty = true;
+        if (Application.Current != null) Application.Current.Exit += _exitHandler;
+        NetworkChange.NetworkAddressChanged += _netChangeHandler;
     }
 
     internal Dispatcher Dispatcher { get; }
@@ -198,6 +202,12 @@ public sealed class SyncService : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _main.PropertyChanged -= OnMainPropertyChanged;
+        _main.Queue.Changed -= ScheduleChange;
+        _player.StateChanged -= OnLocalPlayerState;
+        _player.Opened -= OnPlayerOpened;
+        if (Application.Current != null) Application.Current.Exit -= _exitHandler;
+        NetworkChange.NetworkAddressChanged -= _netChangeHandler;
         try
         {
             foreach (var c in _conns.ToList()) c.Close(null, sendBye: true);

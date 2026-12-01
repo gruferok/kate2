@@ -366,6 +366,7 @@ public sealed class MainViewModel : ObservableObject
 
     public void OnLoggedIn()
     {
+        Services.Api.ResetAuthState();
         IsLoggedIn = true;
         _ = StartSessionAsync();
         NavigateRoot(NavSection.Library);
@@ -390,6 +391,7 @@ public sealed class MainViewModel : ObservableObject
         NowPlaying = null;
         _currentId = null;
         _sessionEpoch++;
+        Services.Api.ResetAuthState();
         Services.Session.Clear();
         Services.Store.ClearAccountCaches();
         _library = new();

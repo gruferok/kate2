@@ -222,8 +222,10 @@ public sealed class PlayerService : IDisposable
 
     private void OnMediaOpened(MediaPlayer sender, object args)
     {
+        var gen = _generation;
         Post(() =>
         {
+            if (gen != _generation) return;
             if (_pendingSeek is { } seek && _player.PlaybackSession.CanSeek)
             {
                 _player.PlaybackSession.Position = seek;

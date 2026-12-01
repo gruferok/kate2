@@ -43,6 +43,7 @@ import com.katplus.app.data.repository.TrackPage
 import com.katplus.app.data.repository.TrackSearchSort
 import com.katplus.app.data.remote.model.TrackObject
 import com.katplus.app.data.session.AppSettings
+import com.katplus.app.data.session.TokenInputParser
 import com.katplus.app.data.session.PlaybackStateStore
 import com.katplus.app.data.session.UserSession
 import com.katplus.app.data.session.VkAuthLoginClient
@@ -503,10 +504,15 @@ class MusicViewModel @Inject constructor(
     private val _loginUiState = MutableStateFlow<LoginUiState>(LoginUiState.Idle)
     val loginUiState: StateFlow<LoginUiState> = _loginUiState.asStateFlow()
 
+    val authRequired: SharedFlow<Unit> = userSession.authRequired
+
     /** Cached credentials so we can replay on captcha/SMS retry. Cleared on Success/Error reset. */
     private var pendingUsername: String = ""
     private var pendingPassword: String = ""
     private var pendingCaptchaSid: String? = null
+    private var pendingCaptchaKey: String = ""
+    private var pendingSmsCode: String = ""
+    private var logoutJob: Job? = null
 
     fun loginWithPassword(username: String, password: String) {
         if (username.isBlank() || password.isBlank()) {
@@ -515,6 +521,9 @@ class MusicViewModel @Inject constructor(
         }
         pendingUsername = username
         pendingPassword = password
+        pendingCaptchaSid = null
+        pendingCaptchaKey = ""
+        pendingSmsCode = ""
         viewModelScope.launch {
             _loginUiState.value = LoginUiState.Submitting
             val outcome = authLoginClient.login(username, password)
@@ -528,19 +537,21 @@ class MusicViewModel @Inject constructor(
             _loginUiState.value = LoginUiState.Error("Введи код")
             return
         }
+        pendingSmsCode = code.trim()
         viewModelScope.launch {
             _loginUiState.value = LoginUiState.Submitting
-            val outcome = if (pendingCaptchaSid != null) {
-                // Combined challenge: VK occasionally asks both. Pass them together.
+            val sid = pendingCaptchaSid
+            val outcome = if (sid != null && pendingCaptchaKey.isNotBlank()) {
+                // Combined challenge: include previously solved captcha key together with SMS code.
                 authLoginClient.loginWithCaptcha(
                     username = pendingUsername,
                     password = pendingPassword,
-                    captchaSid = pendingCaptchaSid!!,
-                    captchaKey = "",
-                    smsCode = code
+                    captchaSid = sid,
+                    captchaKey = pendingCaptchaKey,
+                    smsCode = pendingSmsCode
                 )
             } else {
-                authLoginClient.loginWithSmsCode(pendingUsername, pendingPassword, code)
+                authLoginClient.loginWithSmsCode(pendingUsername, pendingPassword, pendingSmsCode)
             }
             applyOutcome(outcome)
         }
@@ -553,13 +564,15 @@ class MusicViewModel @Inject constructor(
             _loginUiState.value = LoginUiState.Error("Введи текст с картинки")
             return
         }
+        pendingCaptchaKey = text.trim()
         viewModelScope.launch {
             _loginUiState.value = LoginUiState.Submitting
             val outcome = authLoginClient.loginWithCaptcha(
                 username = pendingUsername,
                 password = pendingPassword,
                 captchaSid = sid,
-                captchaKey = text
+                captchaKey = pendingCaptchaKey,
+                smsCode = pendingSmsCode.ifBlank { null }
             )
             applyOutcome(outcome)
         }
@@ -574,26 +587,80 @@ class MusicViewModel @Inject constructor(
         pendingUsername = ""
         pendingPassword = ""
         pendingCaptchaSid = null
+        pendingCaptchaKey = ""
+        pendingSmsCode = ""
+    }
+
+    fun clearTokenVerificationResult() {
+        _tokenVerificationResult.value = null
+    }
+
+    fun onSessionExpired() {
+        resetLoginState()
+        _tokenVerificationResult.value = null
+    }
+
+    fun logout() {
+        playJob?.cancel()
+        libraryRefreshJob?.cancel()
+        searchJob?.cancel()
+        searchMoreJob?.cancel()
+        artistsTabJob?.cancel()
+        playlistsTabJob?.cancel()
+        discoveryJobs.values.forEach { it.cancel() }
+        discoveryJobs.clear()
+        discoveryCursors.clear()
+        manageProgressJob(false)
+        runCatching { mediaController?.stop() }
+        _currentTrack.value = null
+        _isPlaying.value = false
+        _playbackProgress.value = 0L
+        clearQueue()
+        _searchQuery.value = ""
+        _searchState.value = SearchUiState()
+        artistsTabLoadedFor = null
+        playlistsTabLoadedFor = null
+        _artistPages.value = emptyMap()
+        _discoveryLists.value = emptyMap()
+        _savingPlaylistKeys.value = emptySet()
+        resetLoginState()
+        _tokenVerificationResult.value = null
+        userSession.clear()
+        logoutJob = viewModelScope.launch {
+            runCatching { repository.clearAccountState() }
+                .onFailure { logger.w("MusicViewModel", "clearAccountState failed", it) }
+        }
     }
 
     private fun applyOutcome(outcome: VkAuthLoginClient.LoginOutcome) {
-        _loginUiState.value = when (outcome) {
-            is VkAuthLoginClient.LoginOutcome.Success -> {
-                pendingUsername = ""
-                pendingPassword = ""
-                pendingCaptchaSid = null
-                LoginUiState.Success
+        viewModelScope.launch {
+            if (outcome is VkAuthLoginClient.LoginOutcome.Success) {
+                repository.resetAuthState()
+                _tokenVerificationResult.value = null
             }
-            is VkAuthLoginClient.LoginOutcome.NeedSms -> {
-                LoginUiState.NeedSms(outcome.phoneMask, outcome.validationType)
+            _loginUiState.value = when (outcome) {
+                is VkAuthLoginClient.LoginOutcome.Success -> {
+                    pendingUsername = ""
+                    pendingPassword = ""
+                    pendingCaptchaSid = null
+                    pendingCaptchaKey = ""
+                    pendingSmsCode = ""
+                    LoginUiState.Success
+                }
+                is VkAuthLoginClient.LoginOutcome.NeedSms -> {
+                    pendingCaptchaSid = null
+                    pendingCaptchaKey = ""
+                    LoginUiState.NeedSms(outcome.phoneMask, outcome.validationType)
+                }
+                is VkAuthLoginClient.LoginOutcome.NeedCaptcha -> {
+                    pendingCaptchaSid = outcome.captchaSid
+                    pendingCaptchaKey = ""
+                    LoginUiState.NeedCaptcha(outcome.captchaImg, outcome.captchaSid)
+                }
+                is VkAuthLoginClient.LoginOutcome.WrongCredentials -> LoginUiState.Error(outcome.message)
+                is VkAuthLoginClient.LoginOutcome.Blocked -> LoginUiState.Error(outcome.message)
+                is VkAuthLoginClient.LoginOutcome.IoFailure -> LoginUiState.Error("Сеть недоступна: ${outcome.message}")
             }
-            is VkAuthLoginClient.LoginOutcome.NeedCaptcha -> {
-                pendingCaptchaSid = outcome.captchaSid
-                LoginUiState.NeedCaptcha(outcome.captchaImg, outcome.captchaSid)
-            }
-            is VkAuthLoginClient.LoginOutcome.WrongCredentials -> LoginUiState.Error(outcome.message)
-            is VkAuthLoginClient.LoginOutcome.Blocked -> LoginUiState.Error(outcome.message)
-            is VkAuthLoginClient.LoginOutcome.IoFailure -> LoginUiState.Error("Сеть недоступна: ${outcome.message}")
         }
     }
 
@@ -610,34 +677,44 @@ class MusicViewModel @Inject constructor(
         viewModelScope.launch {
             _tokenVerificationResult.value = TokenVerificationResult.Loading
             val result = tokenRefresher.refreshFromOfficialApp(forceVkLaunch = true)
-            _tokenVerificationResult.value = if (result.isSuccess) {
-                TokenVerificationResult.Success
+            if (result.isSuccess) {
+                repository.resetAuthState()
+                resetLoginState()
+                _tokenVerificationResult.value = TokenVerificationResult.Success
             } else {
-                TokenVerificationResult.Failure(
+                _tokenVerificationResult.value = TokenVerificationResult.Failure(
                     result.exceptionOrNull()?.localizedMessage ?: "Не удалось импортировать токен"
                 )
             }
         }
     }
 
-    fun verifyToken(token: String) {
+    fun verifyToken(rawInput: String) {
+        val parsed = TokenInputParser.parse(rawInput)
+        if (parsed.accessToken.isBlank()) {
+            _tokenVerificationResult.value = TokenVerificationResult.Failure("Вставьте access_token или ссылку oauth.vk.com/blank.html#...")
+            return
+        }
         viewModelScope.launch {
             _tokenVerificationResult.value = TokenVerificationResult.Loading
             try {
-                val ownerId = repository.verifyToken(token)
+                val ownerId = repository.verifyToken(parsed.accessToken)
                 if (ownerId != null) {
-                    // Persist only after VK confirms the token works — a failed
-                    // verify must NOT overwrite a previously valid session.
-                    // K-05 / FIX-07: the userId comes from the VERIFIED response,
-                    // not from `userSession.getUserId()`. The old code handed
-                    // `setTokens` the previous session's id, so a pasted token
-                    // for another account was recorded as "same account" and the
-                    // previous rotator survived.
-                    userSession.setTokens(accessToken = token, userId = ownerId)
+                    // Explicit replacement: clear previous account's stale rotator
+                    // and reset refresh/liveness gates so the new token starts clean.
+                    userSession.setTokens(
+                        accessToken = parsed.accessToken,
+                        userId = ownerId,
+                        replaceSession = true
+                    )
+                    repository.resetAuthState()
+                    resetLoginState()
                     _tokenVerificationResult.value = TokenVerificationResult.Success
                 } else {
                     _tokenVerificationResult.value = TokenVerificationResult.Failure("Токен недействителен")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _tokenVerificationResult.value = TokenVerificationResult.Failure(e.localizedMessage ?: "Ошибка при проверке токена")
             }
@@ -734,12 +811,15 @@ class MusicViewModel @Inject constructor(
         // already in flight will deliver the same rows through the Room flow.
         if (libraryRefreshJob?.isActive == true) return
         libraryRefreshJob = viewModelScope.launch {
+            logoutJob?.join()
             _isLoading.value = true
             try {
                 // Network refresh — the Flow above will pick up the new rows.
                 // We swallow false (network down) silently because Room still
                 // emits whatever's cached and the UI degrades to that.
                 repository.refreshLibrary()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _errorMessage.value = "Не удалось загрузить медиатеку: ${e.localizedMessage}"
             } finally {
@@ -750,11 +830,14 @@ class MusicViewModel @Inject constructor(
 
     fun loadPlaylists() {
         viewModelScope.launch {
+            logoutJob?.join()
             _isLoading.value = true
             try {
                 // Network refresh writes to Room; the observePlaylists() Flow
                 // above re-emits and drives the UI. We don't need to assign here.
                 repository.getPlaylists()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _errorMessage.value = "Не удалось загрузить плейлисты: ${e.localizedMessage}"
             } finally {
@@ -1082,7 +1165,7 @@ class MusicViewModel @Inject constructor(
         val ids = current.mapNotNull { it.id }
         viewModelScope.launch {
             try {
-                repository.reorderLibrary(ids)
+                repository.reorderLibrary(ids, movedTrackId = moved.id)
             } catch (e: Exception) {
                 logger.w("MusicViewModel", "reorderLibrary failed", e)
                 _errorMessage.value = "Не удалось переупорядочить: ${e.localizedMessage}"
@@ -2597,7 +2680,7 @@ class MusicViewModel @Inject constructor(
             // local DB (e.g. removed from library) — the queue degrades
             // gracefully rather than failing wholesale. K-18: the queue is
             // restored even when there is no current track to resume.
-            val queueTracks = snap.queueTrackIds.mapNotNull { repository.getTrackById(it) }
+            val queueTracks = repository.getTracksByIds(snap.queueTrackIds)
             if (superseded()) return@launch
             if (queueTracks.isNotEmpty()) {
                 setQueueTracks(queueTracks)
@@ -3332,6 +3415,7 @@ class MusicViewModel @Inject constructor(
         }
         pausePlaybackHook = null
         playJob?.cancel()
+        libraryRefreshJob?.cancel()
         progressJob?.cancel()
         // Detach listener BEFORE release to avoid late callbacks racing teardown.
         playerListener?.let { mediaController?.removeListener(it) }

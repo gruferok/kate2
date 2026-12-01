@@ -139,6 +139,30 @@ public class ScopedError5Tests
         Assert.Equal(0, authRequired);
     }
 
+    [Fact]
+    public async Task Concurrent_error5_with_dead_token_coalesces_liveness_probe_and_auth_required()
+    {
+        var usersGetCalls = 0;
+        var (api, _) = Make(
+            (req, _) =>
+            {
+                if (IsMethod(req, "users.get")) Interlocked.Increment(ref usersGetCalls);
+                return FakeHandler.Json(Error5);
+            },
+            new FixedRefresher(RefreshResult.AuthRejected));
+        var authRequired = 0;
+        api.AuthRequired += () => Interlocked.Increment(ref authRequired);
+
+        var tasks = Enumerable.Range(0, 6)
+            .Select(_ => Assert.ThrowsAsync<VkAuthRequiredException>(
+                () => api.CallAsync("audio.get", new Dictionary<string, string>())))
+            .ToArray();
+        await Task.WhenAll(tasks);
+
+        Assert.Equal(1, usersGetCalls);
+        Assert.Equal(1, authRequired);
+    }
+
     private sealed class RotatingRefresher(InMemorySessionStore session) : ITokenRefresher
     {
         public int Calls;
