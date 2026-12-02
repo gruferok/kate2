@@ -73,7 +73,7 @@ public sealed class SyncService : ObservableObject, IDisposable
     private SyncPrompt? _prompt;
     private string _listenStatus = "";
     private bool _uiVisible;
-    private readonly EventHandler _exitHandler;
+    private readonly ExitEventHandler _exitHandler;
     private readonly NetworkAddressChangedEventHandler _netChangeHandler;
 
     private SyncService(MainViewModel main)
