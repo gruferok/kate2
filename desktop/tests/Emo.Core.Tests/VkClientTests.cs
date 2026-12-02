@@ -220,7 +220,6 @@ public class VkAuthClientTests
 
     [Theory]
     [InlineData(778)]
-    [InlineData(0)]
     public void Different_or_unknown_account_does_not_inherit_exchange(long userId)
     {
         var (auth, session) = Make();

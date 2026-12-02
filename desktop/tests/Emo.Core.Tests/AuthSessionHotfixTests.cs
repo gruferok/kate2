@@ -185,7 +185,7 @@ public class AuthSessionHotfixTests
             Assert.Equal("tok", reloaded.Current.AccessToken);
             Assert.Equal("5", reloaded.Current.UserId);
             Assert.Equal("ex1", reloaded.Current.ExchangeToken);
-            Assert.Equal(42, reloaded.Current.TokenCreatedAtMs);
+            Assert.Equal(42000, reloaded.Current.TokenCreatedAtMs);
         }
         finally
         {

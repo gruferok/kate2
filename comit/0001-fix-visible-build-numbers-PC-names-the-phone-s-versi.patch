@@ -1,0 +1,84 @@
+From a36e0aee1e1e330ef0bd46de16eeae75d9915e61 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Sep 2026 11:13:06 +0000
+Subject: [PATCH] fix: visible build numbers; PC names the phone's version when
+ a feature is missing
+
+versionCode/versionName come from the commit count (every build was 1.0/1,
+so an old APK still installed was indistinguishable). The Devices screen shows
+it; the PC's 'phone can't hand over the session' message names the version
+the phone reported in its hello.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_015m3CZbqRuzicwD5jhdTxwU
+---
+ app/build.gradle.kts                                   | 10 ++++++++--
+ .../com/katplus/app/ui/music/screens/DevicesScreen.kt  |  9 ++++++++-
+ desktop/src/Emo.Desktop/Services/SyncService.cs        | 10 +++++++++-
+ 3 files changed, 25 insertions(+), 4 deletions(-)
+
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index aa18c1d..0c2f29a 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -17,8 +17,14 @@ android {
+         applicationId = "com.vkontakte.music"
+         minSdk = 24
+         targetSdk = 34
+-        versionCode = 1
+-        versionName = "1.0"
++        // Commit count as the build number: every build used to be "1.0" / 1,
++        // so neither the user nor a paired PC could tell which one a phone ran.
++        val buildNumber = runCatching {
++            providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }
++                .standardOutput.asText.get().trim().toInt()
++        }.getOrDefault(1)
++        versionCode = buildNumber
++        versionName = "1.0.$buildNumber"
+ 
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+         vectorDrawables {
+diff --git a/app/src/main/java/com/katplus/app/ui/music/screens/DevicesScreen.kt b/app/src/main/java/com/katplus/app/ui/music/screens/DevicesScreen.kt
+index 0708766..e94dc5b 100644
+--- a/app/src/main/java/com/katplus/app/ui/music/screens/DevicesScreen.kt
++++ b/app/src/main/java/com/katplus/app/ui/music/screens/DevicesScreen.kt
+@@ -94,7 +94,14 @@ fun DevicesScreen(
+                 text = "Устройства",
+                 style = MaterialTheme.typography.titleLarge,
+                 fontWeight = FontWeight.Bold,
+-                color = White,
++                color = White
++            )
++            // Build number, so it's visible which APK is actually installed
++            // (the PC reports the same value when a feature is missing).
++            Text(
++                text = "  v${com.vkontakte.music.BuildConfig.VERSION_NAME}",
++                style = MaterialTheme.typography.bodySmall,
++                color = Gray,
+                 modifier = Modifier.weight(1f)
+             )
+             TextButton(onClick = { showManual = true }) {
+diff --git a/desktop/src/Emo.Desktop/Services/SyncService.cs b/desktop/src/Emo.Desktop/Services/SyncService.cs
+index 00f801c..665b13c 100644
+--- a/desktop/src/Emo.Desktop/Services/SyncService.cs
++++ b/desktop/src/Emo.Desktop/Services/SyncService.cs
+@@ -1654,7 +1654,15 @@ public sealed class SyncService : ObservableObject, IDisposable
+             }
+             var r = await resultTask;
+             if (r == null) return SessionHandoffResult.Fail("Телефон не ответил за 2 минуты");
+-            if (r.Code == SyncErrors.UnknownType) return SessionHandoffResult.Fail("Обновите EMO на телефоне — эта версия не умеет передавать вход");
++            if (r.Code == SyncErrors.UnknownType)
++            {
++                // Name the version the phone reported in its hello: every build
++                // used to say "1.0", so "update the phone" couldn't be checked.
++                var peerVer = c.PeerHello?.AppVersion;
++                return SessionHandoffResult.Fail(string.IsNullOrWhiteSpace(peerVer) || peerVer == "1.0"
++                    ? "EMO на телефоне — старая сборка без передачи входа. Установите свежий APK"
++                    : $"EMO на телефоне (версия {peerVer}) не умеет передавать вход. Установите свежий APK");
++            }
+             return SessionHandoffResult.Fail(SyncErrors.Describe(r.Code));
+         }
+         finally
+-- 
+2.43.0
+

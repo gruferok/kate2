@@ -1,0 +1,48 @@
+From e6515cf3c85b9aed4a94e06d431c7446446000d8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Sep 2026 12:06:49 +0000
+Subject: [PATCH] feat(desktop): rounded mini player window
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_015m3CZbqRuzicwD5jhdTxwU
+---
+ desktop/src/Emo.Desktop/MiniPlayerWindow.xaml | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/desktop/src/Emo.Desktop/MiniPlayerWindow.xaml b/desktop/src/Emo.Desktop/MiniPlayerWindow.xaml
+index 08e58cf..be282d0 100644
+--- a/desktop/src/Emo.Desktop/MiniPlayerWindow.xaml
++++ b/desktop/src/Emo.Desktop/MiniPlayerWindow.xaml
+@@ -4,7 +4,7 @@
+         xmlns:svc="clr-namespace:Emo.Desktop.Services"
+         Title="EMO — мини-плеер" Width="360" Height="96" ResizeMode="NoResize" WindowStyle="None"
+         ShowInTaskbar="True" Topmost="{Binding MiniTopmost}"
+-        Background="{StaticResource SurfaceBrush}" Foreground="{StaticResource WhiteBrush}"
++        AllowsTransparency="True" Background="Transparent" Foreground="{StaticResource WhiteBrush}"
+         FontFamily="{StaticResource UiFont}" FontSize="14"
+         UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display"
+         RenderOptions.BitmapScalingMode="HighQuality"
+@@ -14,7 +14,10 @@
+         the only live part is the 2px progress, fed by the VM's position timer,
+         which runs only while this window or the main one is visible.
+     -->
+-    <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" MouseLeftButtonDown="OnDragArea">
++    <!-- Rounded card: the window itself is transparent (AllowsTransparency),
++         the Border draws the Surface background with 14px corners. -->
++    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
++            CornerRadius="14" MouseLeftButtonDown="OnDragArea">
+         <Grid>
+             <Grid Margin="12,0,6,0">
+                 <Grid.ColumnDefinitions>
+@@ -45,7 +48,7 @@
+                                   ToolTip="Поверх всех окон" IsChecked="{Binding MiniTopmost, Mode=TwoWay}" />
+                 </StackPanel>
+             </Grid>
+-            <ProgressBar VerticalAlignment="Bottom" Height="2" Minimum="0" Maximum="{Binding Duration}" Value="{Binding Position, Mode=OneWay}" />
++            <ProgressBar VerticalAlignment="Bottom" Height="2" Margin="14,0,14,1" Minimum="0" Maximum="{Binding Duration}" Value="{Binding Position, Mode=OneWay}" />
+         </Grid>
+     </Border>
+ </Window>
+-- 
+2.43.0
+

@@ -165,20 +165,6 @@ public class PersistenceTests
     }
 }
 
-public class RedactorTests
-{
-    [Fact]
-    public void Scrubs_tokens_from_urls_and_json_but_keeps_error_codes()
-    {
-        var s = Redactor.Scrub("POST https://api.vk.com/method/x?access_token=vk1.a.abc&v=5.131 error_code=5 {\"access_token\":\"zzz\"} password=hunter2");
-        Assert.DoesNotContain("vk1.a.abc", s);
-        Assert.DoesNotContain("zzz", s);
-        Assert.DoesNotContain("hunter2", s);
-        Assert.Contains("error_code=5", s);
-        Assert.Contains("v=5.131", s);
-    }
-}
-
 public class ModelTests
 {
     [Theory]

@@ -1,0 +1,472 @@
+From 7e1f7bd3f56c0c83e642b102e534b242fe5b5cc2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Sep 2026 11:32:57 +0000
+Subject: [PATCH 2/2] fix(desktop-ui): playlists layout + sharp covers,
+ single-click play, now-playing mark, visible download icon, collapsible
+ sidebar/queue
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_015m3CZbqRuzicwD5jhdTxwU
+---
+ desktop/src/Emo.Core/Storage/Persistence.cs   |  2 +
+ .../Emo.Desktop/Behaviors/TrackRowBehavior.cs | 13 ++-
+ desktop/src/Emo.Desktop/MainWindow.xaml       | 85 +++++++++++++++----
+ desktop/src/Emo.Desktop/Themes/TrackRow.xaml  | 74 +++++++++++++---
+ .../Emo.Desktop/ViewModels/MainViewModel.cs   | 18 ++++
+ desktop/src/Emo.Desktop/Views/ArtistView.xaml |  1 +
+ .../src/Emo.Desktop/Views/LibraryViews.xaml   |  2 +-
+ .../Emo.Desktop/Views/Parts/PlaylistGrid.cs   | 23 +++--
+ 8 files changed, 182 insertions(+), 36 deletions(-)
+
+diff --git a/desktop/src/Emo.Core/Storage/Persistence.cs b/desktop/src/Emo.Core/Storage/Persistence.cs
+index d9e697d..04666a8 100644
+--- a/desktop/src/Emo.Core/Storage/Persistence.cs
++++ b/desktop/src/Emo.Core/Storage/Persistence.cs
+@@ -16,6 +16,8 @@ public sealed class AppSettings
+     public RepeatMode Repeat { get; set; } = RepeatMode.Off;
+     public bool Shuffle { get; set; }
+     public bool QueuePanelOpen { get; set; } = true;
++    /// <summary>Left nav shown as a 56px icon rail instead of the full 232px list.</summary>
++    public bool SidebarCollapsed { get; set; }
+     public double WindowLeft { get; set; } = double.NaN;
+     public double WindowTop { get; set; } = double.NaN;
+     public double WindowWidth { get; set; } = 1200;
+diff --git a/desktop/src/Emo.Desktop/Behaviors/TrackRowBehavior.cs b/desktop/src/Emo.Desktop/Behaviors/TrackRowBehavior.cs
+index 8999137..07c5242 100644
+--- a/desktop/src/Emo.Desktop/Behaviors/TrackRowBehavior.cs
++++ b/desktop/src/Emo.Desktop/Behaviors/TrackRowBehavior.cs
+@@ -25,7 +25,7 @@ public interface ITrackQueueSource
+ }
+ 
+ /// <summary>
+-/// Row gestures, attached once per row template: double-click plays the row
++/// Row gestures, attached once per row template: a single click plays the row
+ /// within its list, right-click (or the ⋮ button) opens the track sheet.
+ /// Menus are built on demand, so thousands of rows carry no menu objects.
+ /// </summary>
+@@ -68,7 +68,16 @@ public static class TrackRowBehavior
+ 
+     private static void OnMouseDown(object sender, MouseButtonEventArgs e)
+     {
+-        if (e.ClickCount != 2 || sender is not FrameworkElement fe || fe.DataContext is not TrackRow row) return;
++        // Single click plays (mobile tap). Row buttons mark their own mouse-down
++        // handled, but a click on anything inside a ButtonBase is ignored here
++        // too so like / download / ⋮ never also start playback. ClickCount 2
++        // is the second half of a double click: already playing, don't restart.
++        if (e.ClickCount != 1 || sender is not FrameworkElement fe || fe.DataContext is not TrackRow row) return;
++        for (var cur = e.OriginalSource as DependencyObject; cur != null && !ReferenceEquals(cur, fe);
++             cur = cur is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(cur) : LogicalTreeHelper.GetParent(cur))
++        {
++            if (cur is ButtonBase) return;
++        }
+         Play(fe, row);
+         e.Handled = true;
+     }
+diff --git a/desktop/src/Emo.Desktop/MainWindow.xaml b/desktop/src/Emo.Desktop/MainWindow.xaml
+index 63980ef..8b48750 100644
+--- a/desktop/src/Emo.Desktop/MainWindow.xaml
++++ b/desktop/src/Emo.Desktop/MainWindow.xaml
+@@ -38,26 +38,81 @@
+         <!-- ── Sidebar | content | queue ──────────────────────────────── -->
+         <Grid Grid.Row="1">
+             <Grid.ColumnDefinitions>
+-                <ColumnDefinition Width="232" />
++                <ColumnDefinition Width="Auto" />
+                 <ColumnDefinition Width="*" />
+                 <ColumnDefinition Width="Auto" />
+             </Grid.ColumnDefinitions>
+ 
+-            <Border Grid.Column="0" Background="{StaticResource VoidBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,1,0">
++            <!--
++                Sidebar: 232px list, or (SidebarCollapsed) a 56px icon rail. The
++                rail just clips the same content (labels fall outside the width)
++                and nudges it left so the 20px nav glyphs sit centred; nav items
++                carry ToolTips for the rail. Persisted in AppSettings.
++            -->
++            <Border Grid.Column="0" Background="{StaticResource VoidBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,1,0"
++                    ClipToBounds="True">
++                <Border.Style>
++                    <Style TargetType="Border">
++                        <Setter Property="Width" Value="232" />
++                        <Style.Triggers>
++                            <DataTrigger Binding="{Binding SidebarCollapsed}" Value="True">
++                                <Setter Property="Width" Value="56" />
++                            </DataTrigger>
++                        </Style.Triggers>
++                    </Style>
++                </Border.Style>
+                 <DockPanel>
+-                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="22,10,0,18">
+-                        <Image Source="{StaticResource EmoLogo}" Width="34" Height="34" />
+-                        <TextBlock Text="EMO" FontSize="26" FontWeight="Bold" Foreground="{StaticResource PinkBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
+-                    </StackPanel>
++                    <DockPanel.Style>
++                        <Style TargetType="DockPanel">
++                            <Style.Triggers>
++                                <DataTrigger Binding="{Binding SidebarCollapsed}" Value="True">
++                                    <Setter Property="Margin" Value="-6,0,0,0" />
++                                    <Setter Property="Width" Value="232" />
++                                    <Setter Property="HorizontalAlignment" Value="Left" />
++                                </DataTrigger>
++                            </Style.Triggers>
++                        </Style>
++                    </DockPanel.Style>
++                    <Grid DockPanel.Dock="Top" Margin="0,6,0,14" Height="44">
++                        <StackPanel Orientation="Horizontal" Margin="22,0,0,0" VerticalAlignment="Center">
++                            <StackPanel.Style>
++                                <Style TargetType="StackPanel">
++                                    <Style.Triggers>
++                                        <DataTrigger Binding="{Binding SidebarCollapsed}" Value="True">
++                                            <Setter Property="Visibility" Value="Collapsed" />
++                                        </DataTrigger>
++                                    </Style.Triggers>
++                                </Style>
++                            </StackPanel.Style>
++                            <Image Source="{StaticResource EmoLogo}" Width="34" Height="34" />
++                            <TextBlock Text="EMO" FontSize="26" FontWeight="Bold" Foreground="{StaticResource PinkBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
++                        </StackPanel>
++                        <Button Command="{Binding ToggleSidebarCommand}" Content="&#xE700;" Foreground="{StaticResource GrayBrush}" VerticalAlignment="Center">
++                            <Button.Style>
++                                <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
++                                    <Setter Property="HorizontalAlignment" Value="Right" />
++                                    <Setter Property="Margin" Value="0,0,10,0" />
++                                    <Setter Property="ToolTip" Value="Свернуть меню" />
++                                    <Style.Triggers>
++                                        <DataTrigger Binding="{Binding SidebarCollapsed}" Value="True">
++                                            <Setter Property="HorizontalAlignment" Value="Left" />
++                                            <Setter Property="Margin" Value="16,0,0,0" />
++                                            <Setter Property="ToolTip" Value="Развернуть меню" />
++                                        </DataTrigger>
++                                    </Style.Triggers>
++                                </Style>
++                            </Button.Style>
++                        </Button>
++                    </Grid>
+                     <StackPanel DockPanel.Dock="Bottom" Margin="10,8,10,14">
+                         <Border Height="1" Background="{StaticResource BorderBrush}" Margin="4,0,4,10" />
+-                        <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{Binding OpenDevicesCommand}">
++                        <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{Binding OpenDevicesCommand}" ToolTip="Устройства">
+                             <StackPanel Orientation="Horizontal">
+                                 <TextBlock Text="&#xE8EA;" Style="{StaticResource IconText}" Foreground="{StaticResource PinkBrush}" Width="24" />
+                                 <TextBlock Text="Устройства" Margin="12,0,0,0" Foreground="{StaticResource GrayBrush}" FontWeight="Medium" VerticalAlignment="Center" />
+                             </StackPanel>
+                         </Button>
+-                        <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{x:Static vm:StorageSettingsViewModel.OpenCommand}">
++                        <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{x:Static vm:StorageSettingsViewModel.OpenCommand}" ToolTip="Хранилище">
+                             <StackPanel Orientation="Horizontal">
+                                 <TextBlock Text="&#xEDA2;" Style="{StaticResource IconText}" Foreground="{StaticResource PinkBrush}" Width="24" />
+                                 <TextBlock Text="Хранилище" Margin="12,0,0,0" Foreground="{StaticResource GrayBrush}" FontWeight="Medium" VerticalAlignment="Center" />
+@@ -77,19 +132,19 @@
+                         </Grid>
+                     </StackPanel>
+                     <StackPanel>
+-                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE8FD;" Content="Моя музыка" GroupName="nav"
++                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE8FD;" Content="Моя музыка" ToolTip="Моя музыка" GroupName="nav"
+                                      IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Library}" />
+-                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE721;" Content="Поиск" GroupName="nav"
++                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE721;" Content="Поиск" ToolTip="Поиск" GroupName="nav"
+                                      IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Search}" />
+-                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xEB52;" Content="Понравившиеся" GroupName="nav"
++                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xEB52;" Content="Понравившиеся" ToolTip="Понравившиеся" GroupName="nav"
+                                      IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Liked}" />
+-                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE93C;" Content="Плейлисты" GroupName="nav"
++                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE93C;" Content="Плейлисты" ToolTip="Плейлисты" GroupName="nav"
+                                      IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Playlists}" />
+-                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE734;" Content="Рекомендации" GroupName="nav"
++                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE734;" Content="Рекомендации" ToolTip="Рекомендации" GroupName="nav"
+                                      IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Recommendations}" />
+-                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE896;" Content="Загрузки" GroupName="nav"
++                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE896;" Content="Загрузки" ToolTip="Загрузки" GroupName="nav"
+                                      IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Downloads}" />
+-                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE716;" Content="Друзья" GroupName="nav"
++                        <RadioButton Style="{StaticResource NavButton}" Tag="&#xE716;" Content="Друзья" ToolTip="Друзья" GroupName="nav"
+                                      IsChecked="{Binding Section, Mode=TwoWay, Converter={StaticResource EnumEquals}, ConverterParameter=Friends}" />
+                     </StackPanel>
+                 </DockPanel>
+diff --git a/desktop/src/Emo.Desktop/Themes/TrackRow.xaml b/desktop/src/Emo.Desktop/Themes/TrackRow.xaml
+index b80f042..010b060 100644
+--- a/desktop/src/Emo.Desktop/Themes/TrackRow.xaml
++++ b/desktop/src/Emo.Desktop/Themes/TrackRow.xaml
+@@ -15,8 +15,8 @@
+         TrackCard (MusicComponents.kt): 12x8 padding, 52px cover (6 radius, EMO
+         mark fallback on Layer), 12px gap, title 16 SemiBold / artist 14 Gray,
+         "Недоступно" pill, then 36px round buttons: download state, add to my
+-        music (Blush), heart (Pink), more (Gray). Double-click plays within the
+-        list; right-click or ⋮ opens the sheet-style menu (TrackMenu).
++        music (Blush), heart (Pink), more (Gray). A single click plays within
++        the list (row buttons handle their own clicks); right-click or ⋮ opens the sheet-style menu (TrackMenu).
+         Use with ItemContainerStyle="{StaticResource RowItem}".
+     -->
+     <DataTemplate x:Key="TrackRowTemplate" DataType="{x:Type vm:TrackRow}">
+@@ -30,8 +30,26 @@
+             <Border Width="52" Height="52" CornerRadius="6" Background="{StaticResource LayerBrush}" />
+             <Border Width="52" Height="52" CornerRadius="6" svc:Cover.Size="52"
+                     svc:Cover.Fallback="{StaticResource EmoLogoBrush}" svc:Cover.Source="{Binding}" />
++            <!--
++                Now playing (mobile TrackCard): dimmed cover + three Pink bars
++                bouncing. Was glyph E9E9, which Segoe Fluent Icons draws as a
++                sliders/settings mark; the bars need no font at all.
++            -->
+             <Border x:Name="nowOverlay" Width="52" Height="52" CornerRadius="6" Background="#99000000" Visibility="Collapsed">
+-                <TextBlock Text="&#xE9E9;" Style="{StaticResource IconText}" Foreground="{StaticResource BlushBrush}" />
++                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Height="20">
++                    <Rectangle x:Name="bar1" Width="4" Height="20" RadiusX="1.5" RadiusY="1.5" Fill="{StaticResource PinkBrush}"
++                               VerticalAlignment="Bottom" RenderTransformOrigin="0.5,1">
++                        <Rectangle.RenderTransform><ScaleTransform ScaleY="0.5" /></Rectangle.RenderTransform>
++                    </Rectangle>
++                    <Rectangle x:Name="bar2" Width="4" Height="20" RadiusX="1.5" RadiusY="1.5" Fill="{StaticResource PinkBrush}" Margin="3,0"
++                               VerticalAlignment="Bottom" RenderTransformOrigin="0.5,1">
++                        <Rectangle.RenderTransform><ScaleTransform ScaleY="0.9" /></Rectangle.RenderTransform>
++                    </Rectangle>
++                    <Rectangle x:Name="bar3" Width="4" Height="20" RadiusX="1.5" RadiusY="1.5" Fill="{StaticResource PinkBrush}"
++                               VerticalAlignment="Bottom" RenderTransformOrigin="0.5,1">
++                        <Rectangle.RenderTransform><ScaleTransform ScaleY="0.35" /></Rectangle.RenderTransform>
++                    </Rectangle>
++                </StackPanel>
+             </Border>
+             <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                 <TextBlock x:Name="title" Text="{Binding Title}" Style="{StaticResource TitleMediumText}" />
+@@ -44,7 +62,9 @@
+                 </StackPanel>
+             </StackPanel>
+             <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
++                <!-- Always shown (mobile TrackCard): download Gray / downloading (sync) Pink / done Blush. -->
+                 <Button x:Name="dl" Style="{StaticResource IconButton}" Content="&#xE896;" Foreground="{StaticResource GrayBrush}"
++                        Visibility="Visible" Opacity="1"
+                         ToolTip="Скачать" Command="{x:Static beh:TrackCommands.DownloadToggle}" CommandParameter="{Binding}" />
+                 <Button Style="{StaticResource IconButton}" Content="&#xE710;" Foreground="{StaticResource BlushBrush}"
+                         ToolTip="Добавить в мою музыку" Command="{x:Static beh:TrackCommands.AddToLibrary}" CommandParameter="{Binding}"
+@@ -59,6 +79,22 @@
+             <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                 <Setter TargetName="title" Property="Foreground" Value="{StaticResource BlushBrush}" />
+                 <Setter TargetName="nowOverlay" Property="Visibility" Value="Visible" />
++                <!-- Animates only while current, so off-screen / other rows cost nothing. -->
++                <DataTrigger.EnterActions>
++                    <BeginStoryboard x:Name="eqAnim">
++                        <Storyboard RepeatBehavior="Forever" AutoReverse="True">
++                            <DoubleAnimation Storyboard.TargetName="bar1" Storyboard.TargetProperty="RenderTransform.ScaleY"
++                                             From="0.3" To="1" Duration="0:0:0.45" />
++                            <DoubleAnimation Storyboard.TargetName="bar2" Storyboard.TargetProperty="RenderTransform.ScaleY"
++                                             From="1" To="0.35" Duration="0:0:0.45" />
++                            <DoubleAnimation Storyboard.TargetName="bar3" Storyboard.TargetProperty="RenderTransform.ScaleY"
++                                             From="0.5" To="0.9" Duration="0:0:0.45" />
++                        </Storyboard>
++                    </BeginStoryboard>
++                </DataTrigger.EnterActions>
++                <DataTrigger.ExitActions>
++                    <StopStoryboard BeginStoryboardName="eqAnim" />
++                </DataTrigger.ExitActions>
+             </DataTrigger>
+             <DataTrigger Binding="{Binding IsUnavailable}" Value="True">
+                 <Setter TargetName="title" Property="Foreground" Value="{StaticResource GrayDimBrush}" />
+@@ -72,6 +108,7 @@
+             <DataTrigger Binding="{Binding IsDownloading}" Value="True">
+                 <Setter TargetName="dl" Property="Foreground" Value="{StaticResource PinkBrush}" />
+                 <Setter TargetName="dl" Property="ToolTip" Value="Скачивается…" />
++                <Setter TargetName="dl" Property="Content" Value="&#xE72C;" />
+             </DataTrigger>
+             <DataTrigger Binding="{Binding IsDownloaded}" Value="True">
+                 <Setter TargetName="dl" Property="Content" Value="&#xE930;" />
+@@ -103,24 +140,36 @@
+         </Button>
+     </DataTemplate>
+ 
+-    <!-- PlaylistTile (DiscoveryComponents.kt): 140px cover, 8 radius, title + subtitle. -->
++    <!--
++        PlaylistTile (DiscoveryComponents.kt): square cover, 8 radius, title +
++        subtitle. Width comes from the container (PlaylistGrid's UniformGrid
++        cell, or FixedPlaylistTileItem's 160 on horizontal shelves);
++        the cover stays square via Height = ActualWidth.
++    -->
+     <DataTemplate x:Key="PlaylistTileTemplate" DataType="{x:Type vm:PlaylistRow}">
+-        <Button Style="{StaticResource RowButton}" Padding="6" Width="152" Margin="0,0,6,6"
+-                Command="{x:Static beh:TrackCommands.OpenPlaylist}" CommandParameter="{Binding}">
++        <Button Style="{StaticResource RowButton}" Padding="6" Margin="0,0,8,8" MaxWidth="320"
++                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalAlignment="Top"
++                Command="{x:Static beh:TrackCommands.OpenPlaylist}" CommandParameter="{Binding}" ToolTip="{Binding Title}">
+             <StackPanel>
+-                <Grid Width="140" Height="140">
++                <Grid x:Name="coverBox" Height="{Binding ActualWidth, RelativeSource={RelativeSource Self}}" MinHeight="140">
+                     <Border CornerRadius="8" Background="{StaticResource LayerBrush}">
+                         <TextBlock Text="&#xE8D6;" Style="{StaticResource IconText}" FontSize="48" Foreground="{StaticResource PinkBrush}" />
+                     </Border>
+-                    <Border CornerRadius="8" svc:Cover.Size="140" svc:Cover.Source="{Binding}" />
++                    <!-- Decoded for the largest tile width (MaxWidth 320 - padding) x DPI. -->
++                    <Border CornerRadius="8" svc:Cover.Size="308" svc:Cover.Source="{Binding}" />
+                 </Grid>
+                 <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource WhiteBrush}"
+-                           TextTrimming="CharacterEllipsis" Margin="0,6,0,0" />
+-                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource BodySmallText}" />
++                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="0,6,0,0" />
++                <TextBlock Text="{Binding Subtitle}" Style="{StaticResource BodySmallText}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+             </StackPanel>
+         </Button>
+     </DataTemplate>
+ 
++    <!-- Horizontal shelves (StackPanel) give tiles infinite width: pin the classic 152 + 8 spacing. -->
++    <Style x:Key="FixedPlaylistTileItem" TargetType="ContentPresenter">
++        <Setter Property="Width" Value="160" />
++    </Style>
++
+     <!-- ArtistRow: 52 circle avatar (person glyph on Layer), name 16 SemiBold. -->
+     <DataTemplate x:Key="ArtistRowTemplate" DataType="{x:Type vm:ArtistRow}">
+         <Button Style="{StaticResource RowButton}" Padding="12,8" Command="{x:Static beh:TrackCommands.OpenArtist}" CommandParameter="{Binding}">
+@@ -177,7 +226,7 @@
+     <DataTemplate x:Key="QueueRowTemplate" DataType="{x:Type vm:QueueRow}">
+         <Grid Background="Transparent" Margin="4,6">
+             <Grid.InputBindings>
+-                <MouseBinding Gesture="LeftDoubleClick" Command="{x:Static beh:TrackCommands.PlayQueueRow}" CommandParameter="{Binding}" />
++                <MouseBinding Gesture="LeftClick" Command="{x:Static beh:TrackCommands.PlayQueueRow}" CommandParameter="{Binding}" />
+             </Grid.InputBindings>
+             <Grid.ColumnDefinitions>
+                 <ColumnDefinition Width="44" />
+@@ -188,7 +237,8 @@
+             <Border Width="44" Height="44" CornerRadius="6" Background="{StaticResource LayerBrush}" />
+             <Border Width="44" Height="44" CornerRadius="6" svc:Cover.Size="44" svc:Cover.Fallback="{StaticResource EmoLogoBrush}" svc:Cover.Source="{Binding}" />
+             <Border x:Name="eq" Width="44" Height="44" CornerRadius="6" Background="#99000000" Visibility="Collapsed">
+-                <TextBlock Text="&#xE9E9;" Style="{StaticResource IconText}" Foreground="{StaticResource BlushBrush}" />
++                <!-- E767 Volume: exists in MDL2 (Win10) and Fluent; E9E9 rendered as a settings-like mark. -->
++                <TextBlock Text="&#xE767;" Style="{StaticResource IconText}" Foreground="{StaticResource PinkBrush}" />
+             </Border>
+             <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                 <TextBlock x:Name="title" Text="{Binding Title}" Style="{StaticResource TitleSmallText}" />
+diff --git a/desktop/src/Emo.Desktop/ViewModels/MainViewModel.cs b/desktop/src/Emo.Desktop/ViewModels/MainViewModel.cs
+index 9fe5e35..aaee2e7 100644
+--- a/desktop/src/Emo.Desktop/ViewModels/MainViewModel.cs
++++ b/desktop/src/Emo.Desktop/ViewModels/MainViewModel.cs
+@@ -107,6 +107,7 @@ public sealed class MainViewModel : ObservableObject
+         ToggleShuffleCommand = new RelayCommand(() => Shuffle = !Shuffle);
+         CycleRepeatCommand = new RelayCommand(() => Repeat = QueueLogic.Cycle(Repeat));
+         ToggleQueueCommand = new RelayCommand(() => QueueOpen = !QueueOpen);
++        ToggleSidebarCommand = new RelayCommand(() => SidebarCollapsed = !SidebarCollapsed);
+         ClearQueueCommand = new RelayCommand(ClearQueue);
+         GoBackCommand = new RelayCommand(GoBack);
+         LogoutCommand = new RelayCommand(Logout);
+@@ -180,6 +181,7 @@ public sealed class MainViewModel : ObservableObject
+     public ICommand ToggleShuffleCommand { get; }
+     public ICommand CycleRepeatCommand { get; }
+     public ICommand ToggleQueueCommand { get; }
++    public ICommand ToggleSidebarCommand { get; }
+     public ICommand ClearQueueCommand { get; }
+     public ICommand GoBackCommand { get; }
+     public ICommand LogoutCommand { get; }
+@@ -287,6 +289,20 @@ public sealed class MainViewModel : ObservableObject
+     public string RepeatGlyph => _repeat == RepeatMode.One ? "" : "";
+     public string RepeatTip => _repeat switch { RepeatMode.All => "Повтор очереди", RepeatMode.One => "Повтор трека", _ => "Повтор выключен" };
+ 
++    private bool _sidebarCollapsed;
++
++    /// <summary>Left nav as a narrow icon rail; persisted like the queue panel.</summary>
++    public bool SidebarCollapsed
++    {
++        get => _sidebarCollapsed;
++        set
++        {
++            if (!Set(ref _sidebarCollapsed, value)) return;
++            Services.Settings.SidebarCollapsed = value;
++            SaveSettingsSoon();
++        }
++    }
++
+     public bool QueueOpen
+     {
+         get => _queueOpen;
+@@ -324,6 +340,8 @@ public sealed class MainViewModel : ObservableObject
+         _shuffle = st.Shuffle;
+         _repeat = st.Repeat;
+         _queueOpen = st.QueuePanelOpen;
++        _sidebarCollapsed = st.SidebarCollapsed;
++        OnPropertyChanged(nameof(SidebarCollapsed));
+         _liked = Services.Store.LoadLiked();
+         _likedIds = _liked.Select(t => t.Id).ToHashSet();
+         LikedPage.SetTracks(_liked);
+diff --git a/desktop/src/Emo.Desktop/Views/ArtistView.xaml b/desktop/src/Emo.Desktop/Views/ArtistView.xaml
+index edfdf54..b5106b7 100644
+--- a/desktop/src/Emo.Desktop/Views/ArtistView.xaml
++++ b/desktop/src/Emo.Desktop/Views/ArtistView.xaml
+@@ -47,6 +47,7 @@
+ 
+                     <ItemsControl Style="{StaticResource DiscTileRow}" ItemsSource="{Binding Playlists}"
+                                   ItemTemplate="{StaticResource PlaylistTileTemplate}"
++                                  ItemContainerStyle="{StaticResource FixedPlaylistTileItem}"
+                                   Visibility="{Binding HasPlaylists, Converter={StaticResource DiscBoolToVis}}" />
+ 
+                     <ItemsControl Style="{StaticResource DiscTileRow}" ItemsSource="{Binding Artists}"
+diff --git a/desktop/src/Emo.Desktop/Views/LibraryViews.xaml b/desktop/src/Emo.Desktop/Views/LibraryViews.xaml
+index d20e770..956e800 100644
+--- a/desktop/src/Emo.Desktop/Views/LibraryViews.xaml
++++ b/desktop/src/Emo.Desktop/Views/LibraryViews.xaml
+@@ -29,7 +29,7 @@
+         <ItemsControl ItemsSource="{Binding}" ItemTemplate="{StaticResource PlaylistTileTemplate}" Focusable="False">
+             <ItemsControl.ItemsPanel>
+                 <ItemsPanelTemplate>
+-                    <StackPanel Orientation="Horizontal" />
++                    <UniformGrid Rows="1" Columns="{Binding Columns}" />
+                 </ItemsPanelTemplate>
+             </ItemsControl.ItemsPanel>
+         </ItemsControl>
+diff --git a/desktop/src/Emo.Desktop/Views/Parts/PlaylistGrid.cs b/desktop/src/Emo.Desktop/Views/Parts/PlaylistGrid.cs
+index 575bba3..a682bab 100644
+--- a/desktop/src/Emo.Desktop/Views/Parts/PlaylistGrid.cs
++++ b/desktop/src/Emo.Desktop/Views/Parts/PlaylistGrid.cs
+@@ -21,7 +21,7 @@ public sealed class PlaylistGrid : ListBox
+         nameof(Playlists), typeof(IEnumerable), typeof(PlaylistGrid), new PropertyMetadata(null, OnPlaylistsChanged));
+ 
+     public static readonly DependencyProperty TileWidthProperty = DependencyProperty.Register(
+-        nameof(TileWidth), typeof(double), typeof(PlaylistGrid), new PropertyMetadata(158.0, (d, _) => ((PlaylistGrid)d).Rebuild(force: true)));
++        nameof(TileWidth), typeof(double), typeof(PlaylistGrid), new PropertyMetadata(180.0, (d, _) => ((PlaylistGrid)d).Rebuild(force: true)));
+ 
+     private int _columns;
+     private bool _scheduled;
+@@ -36,7 +36,11 @@ public sealed class PlaylistGrid : ListBox
+ 
+     public IEnumerable? Playlists { get => (IEnumerable?)GetValue(PlaylistsProperty); set => SetValue(PlaylistsProperty, value); }
+ 
+-    /// <summary>Tile width including its right margin (PlaylistTileTemplate: 152 + 6).</summary>
++    /// <summary>
++    /// Minimum tile width (incl. spacing). Each chunk lays its tiles out in a
++    /// UniformGrid of <see cref="PlaylistChunk.Columns"/> cells, so tiles stretch
++    /// to split the row evenly and every row (even the short last one) aligns.
++    /// </summary>
+     public double TileWidth { get => (double)GetValue(TileWidthProperty); set => SetValue(TileWidthProperty, value); }
+ 
+     private static void OnPlaylistsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+@@ -62,11 +66,11 @@ public sealed class PlaylistGrid : ListBox
+ 
+     private void Rebuild(bool force)
+     {
+-        var width = ActualWidth - Padding.Left - Padding.Right - 24; // scrollbar + row margins
++        var width = ActualWidth - Padding.Left - Padding.Right - 16 - SystemParameters.VerticalScrollBarWidth; // LibChunkItem margins + scrollbar
+         var columns = width > 0 ? Math.Max(1, (int)(width / TileWidth)) : 1;
+         if (!force && columns == _columns) return;
+         _columns = columns;
+-        var rows = new List<PlaylistRow[]>();
++        var rows = new List<PlaylistChunk>();
+         if (Playlists != null)
+         {
+             var chunk = new List<PlaylistRow>(columns);
+@@ -76,12 +80,19 @@ public sealed class PlaylistGrid : ListBox
+                 chunk.Add(r);
+                 if (chunk.Count == columns)
+                 {
+-                    rows.Add(chunk.ToArray());
++                    rows.Add(new PlaylistChunk(chunk, columns));
+                     chunk.Clear();
+                 }
+             }
+-            if (chunk.Count > 0) rows.Add(chunk.ToArray());
++            if (chunk.Count > 0) rows.Add(new PlaylistChunk(chunk, columns));
+         }
+         ItemsSource = rows;
+     }
+ }
++
++/// <summary>One grid row; Columns drives the chunk template's UniformGrid.</summary>
++public sealed class PlaylistChunk : List<PlaylistRow>
++{
++    public PlaylistChunk(IEnumerable<PlaylistRow> items, int columns) : base(items) => Columns = columns;
++    public int Columns { get; }
++}
+-- 
+2.43.0
+
