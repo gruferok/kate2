@@ -194,17 +194,28 @@ public class TrackListPage : PageViewModel, ITrackQueueSource
 
     private async void ScheduleFilter()
     {
-        _filterCts?.Cancel();
+        var old = _filterCts;
         var cts = _filterCts = new CancellationTokenSource();
+        var token = cts.Token;
+        if (old != null)
+        {
+            try { old.Cancel(); } catch (ObjectDisposedException) { }
+            old.Dispose();
+        }
         try
         {
-            await Task.Delay(200, cts.Token);
+            await Task.Delay(200, token);
         }
         catch (OperationCanceledException)
         {
             return;
         }
-        ApplyFilter();
+        finally
+        {
+            if (_filterCts == cts) _filterCts = null;
+            cts.Dispose();
+        }
+        if (!token.IsCancellationRequested) ApplyFilter();
     }
 
     private bool Matches(Track t)

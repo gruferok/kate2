@@ -1,8 +1,13 @@
+using System.IO;
+using System.Text.Json;
 using System.Windows;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using Emo.Core.Models;
+using Emo.Core.Util;
 using Emo.Desktop.Services;
 using Emo.Desktop.ViewModels;
 
@@ -249,4 +254,167 @@ public static class Dialogs
         w.ShowDialog();
         return result;
     }
+
+    /// <summary>
+    /// Interactive `id.vk.com/not_robot_captcha` WebView2 dialog returning
+    /// VK's `success_token` (or null on cancel / missing WebView2 runtime).
+    /// </summary>
+    public static async Task<string?> WebCaptchaAsync(string redirectUri, AppServices services)
+    {
+        if (string.IsNullOrWhiteSpace(redirectUri)) return null;
+
+        string? result = null;
+        Window? w = null;
+        var host = new Border
+        {
+            Height = 520,
+            Background = Brushes.White,
+            Margin = new Thickness(0)
+        };
+        var statusText = new TextBlock
+        {
+            Text = "Загрузка проверки VK ID…",
+            Foreground = Brushes.Gray,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        host.Child = statusText;
+
+        var body = new DockPanel();
+        var buttons = Buttons(TextButton("Отмена", gray: true, () => w?.Close()));
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        body.Children.Add(buttons);
+        body.Children.Add(host);
+
+        w = CreateSheet("Проверка VK ID", body, 460);
+        WebView2? webView = null;
+
+        static string? ExtractTokenFromQuery(string? uri)
+        {
+            if (string.IsNullOrWhiteSpace(uri) || !Uri.TryCreate(uri, UriKind.Absolute, out var u))
+                return null;
+            var query = u.Query;
+            if (string.IsNullOrEmpty(query) || query.Length < 2) return null;
+            foreach (var part in query[1..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = part.IndexOf('=');
+                if (eq <= 0) continue;
+                var key = Uri.UnescapeDataString(part[..eq]);
+                if (key == "success_token")
+                    return Uri.UnescapeDataString(part[(eq + 1)..]);
+            }
+            return null;
+        }
+
+        static string? ExtractTokenFromBridgeJson(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("token", out var tok) &&
+                    tok.ValueKind == JsonValueKind.String)
+                {
+                    return tok.GetString();
+                }
+            }
+            catch (JsonException)
+            {
+            }
+            return null;
+        }
+
+        w.Loaded += async (_, _) =>
+        {
+            try
+            {
+                webView = new WebView2();
+                host.Child = webView;
+                var userDataDir = Path.Combine(services.Paths.DataDir, "webview2");
+                var env = await CoreWebView2Environment.CreateAsync(null, userDataDir);
+                await webView.EnsureCoreWebView2Async(env);
+                var core = webView.CoreWebView2;
+                core.Settings.UserAgent = services.Device.UserAgent;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = false;
+
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(@"
+                    (function() {
+                        if (window.AndroidBridge) return;
+                        window.AndroidBridge = {
+                            VKCaptchaGetResult: function(payload) {
+                                try {
+                                    var raw = typeof payload === 'string' ? payload : JSON.stringify(payload || {});
+                                    window.chrome.webview.postMessage('result:' + raw);
+                                } catch (e) {}
+                            },
+                            VKCaptchaCloseCaptcha: function(payload) {
+                                try {
+                                    var raw = typeof payload === 'string' ? payload : JSON.stringify(payload || {});
+                                    window.chrome.webview.postMessage('close:' + raw);
+                                } catch (e) {}
+                            }
+                        };
+                    })();
+                ");
+
+                core.WebMessageReceived += (_, args) =>
+                {
+                    var msg = args.TryGetWebMessageAsString();
+                    if (string.IsNullOrEmpty(msg)) return;
+                    if (msg.StartsWith("result:", StringComparison.Ordinal))
+                    {
+                        var tok = ExtractTokenFromBridgeJson(msg["result:".Length..]);
+                        if (!string.IsNullOrWhiteSpace(tok))
+                        {
+                            result = tok;
+                            w.Close();
+                        }
+                    }
+                    else if (msg.StartsWith("close:", StringComparison.Ordinal))
+                    {
+                        var tok = ExtractTokenFromBridgeJson(msg["close:".Length..]);
+                        if (!string.IsNullOrWhiteSpace(tok)) result = tok;
+                        w.Close();
+                    }
+                };
+
+                core.NavigationStarting += (_, args) =>
+                {
+                    var tok = ExtractTokenFromQuery(args.Uri);
+                    if (!string.IsNullOrWhiteSpace(tok))
+                    {
+                        args.Cancel = true;
+                        result = tok;
+                        w.Close();
+                    }
+                };
+
+                core.Navigate(redirectUri);
+            }
+            catch (Exception ex)
+            {
+                services.Log.W("WebCaptcha", $"WebView2 failed: {ex.GetType().Name}");
+                w.Close();
+            }
+        };
+
+        w.Closed += (_, _) =>
+        {
+            try
+            {
+                webView?.Dispose();
+                webView = null;
+            }
+            catch (Exception)
+            {
+            }
+        };
+
+        await Task.Yield();
+        w.ShowDialog();
+        return result;
+    }
+
 }

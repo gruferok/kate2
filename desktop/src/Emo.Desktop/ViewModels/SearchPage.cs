@@ -133,16 +133,21 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
 
     private async void ScheduleSearch()
     {
-        _debounceCts?.Cancel();
-        var cts = _debounceCts = new CancellationTokenSource();
+        var (cts, token) = ReplaceCts(ref _debounceCts);
         try
         {
-            await Task.Delay(300, cts.Token);
+            await Task.Delay(300, token);
         }
         catch (OperationCanceledException)
         {
             return;
         }
+        finally
+        {
+            if (_debounceCts == cts) _debounceCts = null;
+            cts.Dispose();
+        }
+        if (token.IsCancellationRequested) return;
         var q = _query.Trim();
         if (q == _activeQuery) return; // distinctUntilChanged
         StartSearch(q);
@@ -153,7 +158,7 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
     {
         var q = name.Trim();
         if (q.Length == 0) return;
-        _debounceCts?.Cancel();
+        CancelAndDispose(ref _debounceCts);
         _performerOnly = true;
         OnPropertyChanged(nameof(PerformerOnly));
         _tab = SearchTab.Tracks;
@@ -166,11 +171,35 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
         StartSearch(q);
     }
 
+    private static (CancellationTokenSource Cts, CancellationToken Token) ReplaceCts(ref CancellationTokenSource? slot)
+    {
+        var old = slot;
+        var next = slot = new CancellationTokenSource();
+        var token = next.Token;
+        if (old != null)
+        {
+            try { old.Cancel(); } catch (ObjectDisposedException) { }
+            old.Dispose();
+        }
+        return (next, token);
+    }
+
+    private static void CancelAndDispose(ref CancellationTokenSource? slot)
+    {
+        var old = slot;
+        slot = null;
+        if (old != null)
+        {
+            try { old.Cancel(); } catch (ObjectDisposedException) { }
+            old.Dispose();
+        }
+    }
+
     private void CancelAll()
     {
-        _searchCts?.Cancel();
-        _moreCts?.Cancel();
-        _tabCts?.Cancel();
+        CancelAndDispose(ref _searchCts);
+        CancelAndDispose(ref _moreCts);
+        CancelAndDispose(ref _tabCts);
     }
 
     private async void StartSearch(string query)
@@ -192,11 +221,11 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
             return;
         }
         TracksLoading = true;
-        var cts = _searchCts = new CancellationTokenSource();
+        var (cts, token) = ReplaceCts(ref _searchCts);
         try
         {
-            var bundle = await Main.Services.Music.SearchAllAsync(query, _sort, _performerOnly, cts.Token);
-            if (cts.IsCancellationRequested) return;
+            var bundle = await Main.Services.Music.SearchAllAsync(query, _sort, _performerOnly, token);
+            if (token.IsCancellationRequested) return;
             Tracks = new ObservableCollection<TrackRow>(Main.Registry.CreateAll(bundle.Tracks.Tracks.DistinctBy(t => t.Id)));
             _cursor = bundle.Tracks.Next;
             OnPropertyChanged(nameof(CanLoadMore));
@@ -211,14 +240,19 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
         }
         catch (Exception e)
         {
-            if (cts.IsCancellationRequested) return;
+            if (token.IsCancellationRequested) return;
             Main.LogWarn("search failed", e);
             TracksLoading = false;
             TracksFailed = true;
         }
         finally
         {
-            if (_searchCts == cts && TracksLoading) TracksLoading = false;
+            if (_searchCts == cts)
+            {
+                _searchCts = null;
+                if (TracksLoading) TracksLoading = false;
+            }
+            cts.Dispose();
             UpdateMessage();
         }
     }
@@ -227,20 +261,19 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
     {
         var q = _activeQuery;
         if (q.Length == 0) return;
-        _searchCts?.Cancel();
-        _moreCts?.Cancel();
+        CancelAndDispose(ref _moreCts);
         Tracks = new();
         _cursor = null;
         OnPropertyChanged(nameof(CanLoadMore));
         TracksFailed = false;
         TracksLoading = true;
-        var cts = _searchCts = new CancellationTokenSource();
+        var (cts, token) = ReplaceCts(ref _searchCts);
         try
         {
             var page = _sort == TrackSearchSort.Vk && !_performerOnly
-                ? (await Main.Services.Music.SearchAllAsync(q, _sort, _performerOnly, cts.Token)).Tracks
-                : await Main.Services.Music.SearchTracksMoreAsync(q, _sort, _performerOnly, new SearchCursor.Offset(0), cts.Token);
-            if (cts.IsCancellationRequested) return;
+                ? (await Main.Services.Music.SearchAllAsync(q, _sort, _performerOnly, token)).Tracks
+                : await Main.Services.Music.SearchTracksMoreAsync(q, _sort, _performerOnly, new SearchCursor.Offset(0), token);
+            if (token.IsCancellationRequested) return;
             Tracks = new ObservableCollection<TrackRow>(Main.Registry.CreateAll(page.Tracks.DistinctBy(t => t.Id)));
             _cursor = page.Next;
             OnPropertyChanged(nameof(CanLoadMore));
@@ -251,13 +284,18 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
         }
         catch (Exception e)
         {
-            if (cts.IsCancellationRequested) return;
+            if (token.IsCancellationRequested) return;
             Main.LogWarn("search reload failed", e);
             TracksFailed = true;
         }
         finally
         {
-            if (_searchCts == cts) TracksLoading = false;
+            if (_searchCts == cts)
+            {
+                _searchCts = null;
+                TracksLoading = false;
+            }
+            cts.Dispose();
             UpdateMessage();
         }
     }
@@ -274,7 +312,7 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
         var q = _activeQuery;
         TracksLoadingMore = true;
         TracksFailed = false;
-        var cts = _moreCts = new CancellationTokenSource();
+        var (cts, token) = ReplaceCts(ref _moreCts);
         SearchCursor? next = cursor;
         var failed = false;
         var seen = _tracks.Select(r => r.Id).ToHashSet();
@@ -285,7 +323,7 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
             while (next != null && added.Count == 0 && attempts < 4)
             {
                 attempts++;
-                var page = await Main.Services.Music.SearchTracksMoreAsync(q, _sort, _performerOnly, next, cts.Token);
+                var page = await Main.Services.Music.SearchTracksMoreAsync(q, _sort, _performerOnly, next, token);
                 if (page.Failed)
                 {
                     failed = true;
@@ -306,9 +344,14 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
         }
         finally
         {
-            if (_moreCts == cts) TracksLoadingMore = false;
+            if (_moreCts == cts)
+            {
+                _moreCts = null;
+                TracksLoadingMore = false;
+            }
+            cts.Dispose();
         }
-        if (cts.IsCancellationRequested || q != _activeQuery) return;
+        if (token.IsCancellationRequested || q != _activeQuery) return;
         foreach (var t in added) _tracks.Add(Main.Registry.Create(t));
         // On failure keep the old cursor so a retry resumes at the page that broke.
         _cursor = failed ? cursor : next;
@@ -336,30 +379,28 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
         }
         if (tab == SearchTab.Artists) _artistsLoadedFor = q;
         else _playlistsLoadedFor = q;
-        _tabCts?.Cancel();
-        var cts = _tabCts = new CancellationTokenSource();
+        var (cts, token) = ReplaceCts(ref _tabCts);
         try
         {
             if (tab == SearchTab.Artists)
             {
                 ArtistsLoading = true;
-                var found = await Main.Services.Music.SearchArtistsAsync(q, cts.Token);
-                if (q != _activeQuery) return;
+                var found = await Main.Services.Music.SearchArtistsAsync(q, token);
+                if (token.IsCancellationRequested || q != _activeQuery) return;
                 var seen = _artists.Select(a => a.Artist.Id).ToHashSet();
                 foreach (var a in found.Where(a => seen.Add(a.Id))) _artists.Add(new ArtistRow(a));
             }
             else
             {
                 PlaylistsLoading = true;
-                var found = await Main.Services.Music.SearchPlaylistsAsync(q, cts.Token);
-                if (q != _activeQuery) return;
+                var found = await Main.Services.Music.SearchPlaylistsAsync(q, token);
+                if (token.IsCancellationRequested || q != _activeQuery) return;
                 var seen = _playlists.Select(p => p.Playlist.Key).ToHashSet();
                 foreach (var p in found.Where(p => seen.Add(p.Key))) _playlists.Add(new PlaylistRow(p));
             }
         }
         catch (OperationCanceledException)
         {
-            // A newer query cancelled us; let it re-run the tab search.
             if (tab == SearchTab.Artists && _artistsLoadedFor == q) _artistsLoadedFor = null;
             if (tab == SearchTab.Playlists && _playlistsLoadedFor == q) _playlistsLoadedFor = null;
         }
@@ -371,9 +412,11 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
         {
             if (_tabCts == cts)
             {
+                _tabCts = null;
                 ArtistsLoading = false;
                 PlaylistsLoading = false;
             }
+            cts.Dispose();
             UpdateMessage();
         }
     }
@@ -381,7 +424,7 @@ public sealed class SearchPage : PageViewModel, ITrackQueueSource
     public override void ResetLoaded()
     {
         base.ResetLoaded();
-        _debounceCts?.Cancel();
+        CancelAndDispose(ref _debounceCts);
         _query = "";
         OnPropertyChanged(nameof(Query));
         // Empty query: cancels in-flight requests, clears all tabs and resets

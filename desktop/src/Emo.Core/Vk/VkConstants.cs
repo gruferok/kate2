@@ -11,9 +11,13 @@ public static class VkConstants
 
     public const string ApiBase = "https://api.vk.com/method/";
     public const string OAuthTokenUrl = "https://oauth.vk.com/token";
+    public const string OAuthAnonymTokenUrl = "https://api.vk.com/oauth/get_anonym_token";
 
     /// <summary>Pinned for all audio.* calls so response shapes never drift under us.</summary>
     public const string ApiVersion = "5.131";
+
+    /// <summary>Official VK Android auth flow (validateAccount, ecosystem.*, without_password / tg_flow).</summary>
+    public const string AuthApiVersion = "5.199";
 
     /// <summary>
     /// catalog.* is the official client's section/block protocol and only answers

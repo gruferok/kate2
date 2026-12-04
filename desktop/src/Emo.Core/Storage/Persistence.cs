@@ -27,6 +27,8 @@ public sealed class AppSettings
     public string? StreamCacheFolder { get; set; }
     /// <summary>Size cap for that cache; the oldest files go first once it is exceeded.</summary>
     public int StreamCacheMaxMb { get; set; } = 1024;
+    /// <summary>Set when the user explicitly logs out so legacy sessions are not auto-reimported on next launch.</summary>
+    public bool ExplicitLogout { get; set; }
 }
 
 /// <summary>A finished download: where the file lives and what it is.</summary>

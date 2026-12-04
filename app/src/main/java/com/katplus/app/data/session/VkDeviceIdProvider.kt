@@ -40,6 +40,16 @@ class VkDeviceIdProvider @Inject constructor(
         return fresh
     }
 
+    /**
+     * Adopts a device_id saved by an earlier comit/legacy build before storing
+     * its token so VK sees a consistent (token, device_id) binding.
+     */
+    fun adoptLegacyDeviceId(legacyDeviceId: String?) {
+        val clean = legacyDeviceId?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        prefs.edit().putString(KEY, clean).apply()
+    }
+
     @SuppressLint("HardwareIds")
     private fun compute(): String {
         // ANDROID_ID is the per-device, per-user ID Google designed for ad

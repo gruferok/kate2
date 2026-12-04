@@ -3,14 +3,16 @@ using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using Emo.Core.Vk;
 using Emo.Desktop.Infrastructure;
+using Emo.Desktop.Views;
 
 namespace Emo.Desktop.ViewModels;
 
-public enum LoginStep { Credentials, Code, Captcha }
+public enum LoginStep { Credentials, Code, PasswordStep, Captcha, WebCaptcha }
 
 /// <summary>
-/// Login state machine UI (LoginScreen.kt): credentials → optional 2FA code →
-/// optional captcha, plus fallback token paste (raw token or oauth.vk.com/blank.html#...).
+/// Multi-step official VK Android login UI: credentials (optional password) →
+/// optional web/image captcha → optional push/SMS OTP → optional password step,
+/// plus fallback token paste (raw token or oauth.vk.com/blank.html#...).
 /// </summary>
 public sealed class LoginViewModel : ObservableObject
 {
@@ -23,6 +25,8 @@ public sealed class LoginViewModel : ObservableObject
     private bool _showTokenLogin;
     private string? _error;
     private string? _codeHint;
+    private bool _canSwitchToSms;
+    private bool _canResendOtp;
     private bool _isBusy;
     private BitmapSource? _captchaImage;
     private string? _captchaSid;
@@ -32,6 +36,8 @@ public sealed class LoginViewModel : ObservableObject
         _main = main;
         SubmitCommand = new AsyncCommand(SubmitAsync);
         VerifyTokenCommand = new AsyncCommand(VerifyTokenAsync);
+        ResendOtpCommand = new AsyncCommand(() => ResendAsync(preferSms: false));
+        SwitchToSmsCommand = new AsyncCommand(() => ResendAsync(preferSms: true));
         ToggleTokenLoginCommand = new RelayCommand(() =>
         {
             Error = null;
@@ -42,11 +48,16 @@ public sealed class LoginViewModel : ObservableObject
 
     public event Action? PasswordCleared;
 
-    /// <summary>Set from the PasswordBox (it can't be bound, by design).</summary>
+    /// <summary>Set from the initial Credentials PasswordBox (optional).</summary>
     public string Password { get; set; } = "";
+
+    /// <summary>Set from the PasswordStep PasswordBox when VK requires password post-OTP.</summary>
+    public string PasswordStepValue { get; set; } = "";
 
     public ICommand SubmitCommand { get; }
     public ICommand VerifyTokenCommand { get; }
+    public ICommand ResendOtpCommand { get; }
+    public ICommand SwitchToSmsCommand { get; }
     public ICommand ToggleTokenLoginCommand { get; }
     public ICommand CancelCommand { get; }
 
@@ -74,7 +85,10 @@ public sealed class LoginViewModel : ObservableObject
     public bool IsPasswordLogin => IsCredentials && !_showTokenLogin;
     public bool IsTokenLogin => IsCredentials && _showTokenLogin;
     public bool IsCode => _step == LoginStep.Code && !_isBusy;
+    public bool IsPasswordStep => _step == LoginStep.PasswordStep && !_isBusy;
     public bool IsCaptcha => _step == LoginStep.Captcha && !_isBusy;
+    public bool CanSwitchToSms { get => _canSwitchToSms; private set => Set(ref _canSwitchToSms, value); }
+    public bool CanResendOtp { get => _canResendOtp; private set => Set(ref _canResendOtp, value); }
 
     public string LoginText { get => _login; set => Set(ref _login, value); }
     public string Code { get => _code; set => Set(ref _code, value); }
@@ -100,12 +114,15 @@ public sealed class LoginViewModel : ObservableObject
         OnPropertyChanged(nameof(IsPasswordLogin));
         OnPropertyChanged(nameof(IsTokenLogin));
         OnPropertyChanged(nameof(IsCode));
+        OnPropertyChanged(nameof(IsPasswordStep));
         OnPropertyChanged(nameof(IsCaptcha));
     }
 
     public void Reset(string? message)
     {
+        _main.Services.Auth.ClearFlow();
         Password = "";
+        PasswordStepValue = "";
         PasswordCleared?.Invoke();
         Code = "";
         CaptchaKey = "";
@@ -113,6 +130,8 @@ public sealed class LoginViewModel : ObservableObject
         _showTokenLogin = false;
         CaptchaImage = null;
         _captchaSid = null;
+        CanSwitchToSms = false;
+        CanResendOtp = false;
         IsBusy = false;
         Step = LoginStep.Credentials;
         Error = message;
@@ -136,15 +155,59 @@ public sealed class LoginViewModel : ObservableObject
         await HandleOutcomeAsync(outcome);
     }
 
+    private async Task ResendAsync(bool preferSms)
+    {
+        if (IsBusy) return;
+        Error = null;
+        IsBusy = true;
+        LoginOutcome outcome;
+        try
+        {
+            outcome = await _main.Services.Auth.ResendOtpAsync(preferSms);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+        await HandleOutcomeAsync(outcome);
+    }
+
     private async Task SubmitAsync()
     {
         if (IsBusy) return;
         var auth = _main.Services.Auth;
-        if (string.IsNullOrWhiteSpace(_login) || string.IsNullOrEmpty(Password))
+        switch (_step)
         {
-            Error = "Введите телефон или email и пароль";
-            return;
+            case LoginStep.Credentials:
+                if (string.IsNullOrWhiteSpace(_login))
+                {
+                    Error = "Введите телефон или email";
+                    return;
+                }
+                break;
+            case LoginStep.Code:
+                if (string.IsNullOrWhiteSpace(_code))
+                {
+                    Error = "Введите код";
+                    return;
+                }
+                break;
+            case LoginStep.PasswordStep:
+                if (string.IsNullOrEmpty(PasswordStepValue))
+                {
+                    Error = "Введите пароль";
+                    return;
+                }
+                break;
+            case LoginStep.Captcha:
+                if (string.IsNullOrWhiteSpace(_captchaKey))
+                {
+                    Error = "Введите текст с картинки";
+                    return;
+                }
+                break;
         }
+
         Error = null;
         IsBusy = true;
         LoginOutcome outcome;
@@ -153,6 +216,7 @@ public sealed class LoginViewModel : ObservableObject
             outcome = _step switch
             {
                 LoginStep.Code => await auth.LoginWithCodeAsync(_login, Password, _code),
+                LoginStep.PasswordStep => await auth.SubmitPasswordStepAsync(PasswordStepValue),
                 LoginStep.Captcha => await auth.LoginWithCaptchaAsync(_login, Password, _captchaSid ?? "", _captchaKey,
                     string.IsNullOrWhiteSpace(_code) ? null : _code),
                 _ => await auth.LoginAsync(_login, Password)
@@ -177,13 +241,54 @@ public sealed class LoginViewModel : ObservableObject
                 _captchaSid = null;
                 CaptchaKey = "";
                 CaptchaImage = null;
-                CodeHint = !string.IsNullOrWhiteSpace(c.PhoneMask)
-                    ? $"Код отправлен на {c.PhoneMask}"
-                    : c.ValidationType == "2fa_app"
-                        ? "Введите код из приложения для подтверждения входа"
-                        : "Введите код из SMS или приложения VK";
+                CanSwitchToSms = c.CanSwitchToSms;
+                CanResendOtp = !c.CanSwitchToSms && c.CanResend;
+                CodeHint = !string.IsNullOrWhiteSpace(c.InfoMessage)
+                    ? c.InfoMessage
+                    : !string.IsNullOrWhiteSpace(c.PhoneMask)
+                        ? $"Код отправлен на {c.PhoneMask}"
+                        : c.ValidationType == "push"
+                            ? "VK отправил push-уведомление с кодом в приложение VK"
+                            : c.ValidationType is "2fa_app" or "app"
+                                ? "Введите код из приложения для подтверждения входа"
+                                : "Введите код из SMS или приложения VK";
                 Code = "";
                 Step = LoginStep.Code;
+                break;
+            case LoginOutcome.NeedPassword np:
+                _captchaSid = null;
+                CaptchaKey = "";
+                CaptchaImage = null;
+                PasswordStepValue = "";
+                PasswordCleared?.Invoke();
+                CodeHint = string.IsNullOrWhiteSpace(np.Message) ? "Для входа требуется пароль от аккаунта VK" : np.Message;
+                Step = LoginStep.PasswordStep;
+                break;
+            case LoginOutcome.NeedWebCaptcha webCap:
+                Step = LoginStep.WebCaptcha;
+                var successToken = await Dialogs.WebCaptchaAsync(webCap.RedirectUri, _main.Services);
+                if (!string.IsNullOrWhiteSpace(successToken))
+                {
+                    IsBusy = true;
+                    LoginOutcome next;
+                    try
+                    {
+                        next = await _main.Services.Auth.SubmitWebCaptchaAsync(successToken);
+                    }
+                    finally
+                    {
+                        IsBusy = false;
+                    }
+                    await HandleOutcomeAsync(next);
+                }
+                else if (!string.IsNullOrWhiteSpace(webCap.CaptchaImg) && !string.IsNullOrWhiteSpace(webCap.CaptchaSid))
+                {
+                    await HandleOutcomeAsync(new LoginOutcome.NeedCaptcha(webCap.CaptchaSid, webCap.CaptchaImg));
+                }
+                else
+                {
+                    Reset("Проверка VK ID отменена");
+                }
                 break;
             case LoginOutcome.NeedCaptcha cap:
                 _captchaSid = cap.CaptchaSid;
@@ -207,10 +312,6 @@ public sealed class LoginViewModel : ObservableObject
         }
     }
 
-    /// <summary>
-    /// VK serves a "picture not supported" placeholder to unknown clients, so
-    /// the captcha is fetched with the same UA as the rest of the session.
-    /// </summary>
     public static async Task<BitmapSource?> LoadCaptchaAsync(MainViewModel main, string url)
     {
         if (string.IsNullOrEmpty(url)) return null;
@@ -218,6 +319,7 @@ public sealed class LoginViewModel : ObservableObject
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", main.Services.Device.UserAgent);
+            req.Headers.TryAddWithoutValidation("X-VK-Android-Client", "new");
             using var resp = await main.Services.Http.SendAsync(req);
             var bytes = await resp.Content.ReadAsByteArrayAsync();
             var bi = new BitmapImage();

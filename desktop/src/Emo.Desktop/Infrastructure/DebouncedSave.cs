@@ -2,10 +2,6 @@ namespace Emo.Desktop.Infrastructure;
 
 /// <summary>
 /// Coalesces a burst of "state changed, save it" calls into one write.
-/// The snapshot is captured on the UI thread when the delay elapses (so it
-/// sees the final state and never reads collections the UI is mutating), the
-/// write runs on the thread pool, and writes are chained so two never overlap
-/// on the same file and the newest snapshot always lands last.
 /// Schedule/WriteNow/CancelPending/Flush are UI-thread only.
 /// </summary>
 public sealed class DebouncedSave
@@ -15,10 +11,6 @@ public sealed class DebouncedSave
     private CancellationTokenSource? _pending;
     private Task _writing = Task.CompletedTask;
 
-    /// <param name="capture">
-    /// Runs on the UI thread; returns the write to perform off-thread, or null
-    /// when there is nothing to save.
-    /// </param>
     public DebouncedSave(TimeSpan delay, Func<Action?> capture)
     {
         _delay = delay;
@@ -27,23 +19,29 @@ public sealed class DebouncedSave
 
     public void Schedule()
     {
-        _pending?.Cancel();
+        CancelPending();
         var cts = _pending = new CancellationTokenSource();
-        _ = RunAfterDelayAsync(cts);
+        _ = RunAfterDelayAsync(cts, cts.Token);
     }
 
-    private async Task RunAfterDelayAsync(CancellationTokenSource cts)
+    private async Task RunAfterDelayAsync(CancellationTokenSource cts, CancellationToken token)
     {
         try
         {
-            // Resumes on the UI thread (captured dispatcher context).
-            await Task.Delay(_delay, cts.Token);
+            await Task.Delay(_delay, token);
         }
         catch (OperationCanceledException)
         {
+            cts.Dispose();
+            return;
+        }
+        if (token.IsCancellationRequested)
+        {
+            cts.Dispose();
             return;
         }
         if (_pending == cts) _pending = null;
+        cts.Dispose();
         Enqueue(_capture());
     }
 
@@ -56,8 +54,13 @@ public sealed class DebouncedSave
 
     public void CancelPending()
     {
-        _pending?.Cancel();
+        var old = _pending;
         _pending = null;
+        if (old != null)
+        {
+            try { old.Cancel(); } catch (ObjectDisposedException) { }
+            old.Dispose();
+        }
     }
 
     private void Enqueue(Action? write)
@@ -72,17 +75,11 @@ public sealed class DebouncedSave
             }
             catch (Exception)
             {
-                // A failed earlier write must not block the newer snapshot.
             }
             write();
         });
     }
 
-    /// <summary>
-    /// Shutdown / session end: drop the timer, let an in-flight write finish
-    /// (bounded, so a stuck disk can't hang exit), then write the current state
-    /// synchronously on the caller's thread.
-    /// </summary>
     public void Flush(TimeSpan timeout)
     {
         CancelPending();

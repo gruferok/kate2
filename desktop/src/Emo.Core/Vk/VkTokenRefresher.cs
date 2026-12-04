@@ -13,7 +13,7 @@ namespace Emo.Core.Vk;
 ///
 ///  1. PRIMARY: auth.refreshTokens (plural) with the exchange_token captured at
 ///     login — the official app's own flow, no Google services involved.
-///  2. FALLBACK: the Kate/vodka2 dance — Android checkin → GCM register3 for
+///  2. FALLBACK: Android checkin → GCM register3 (`com.vkontakte.android`) for
 ///     VK's sender id → auth.refreshToken (singular) with the receipt. Only
 ///     viable while the old token is younger than ~3h45m.
 ///
@@ -23,11 +23,9 @@ public sealed class VkTokenRefresher : ITokenRefresher
 {
     private const string Tag = "VkAuthRefresh";
 
-    // VK's GCM sender id (shared by the official app and Kate).
+    // VK's GCM sender id for com.vkontakte.android.
     private const string VkGcmSender = "54740537194";
     private const string GcmUserAgent = "Android-GCM/1.5 (generic_x86 KK)";
-    // Used only by the legacy receipt path, which predates the official UA.
-    private const string KateUserAgent = "KateMobileAndroid/56 lite-460 (Android 4.4.2; SDK 19; x86; unknown Android SDK built for x86; en)";
     private const string AppIdAlphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-";
 
     /// <summary>Google invalidates idle receipts after weeks; 14 days is a safe upper bound.</summary>
@@ -254,10 +252,14 @@ public sealed class VkTokenRefresher : ITokenRefresher
         {
             ["access_token"] = oldToken,
             ["receipt"] = receipt,
-            ["v"] = "5.95"
+            ["device_id"] = _device.DeviceId,
+            ["client_id"] = VkConstants.ClientId,
+            ["v"] = VkConstants.ApiVersion
         });
         using var req = new HttpRequestMessage(HttpMethod.Post, VkConstants.ApiBase + "auth.refreshToken") { Content = form };
-        req.Headers.TryAddWithoutValidation("User-Agent", KateUserAgent);
+        req.Headers.TryAddWithoutValidation("User-Agent", _device.UserAgent);
+        req.Headers.TryAddWithoutValidation("X-VK-Android-Client", "new");
+        req.Headers.TryAddWithoutValidation("X-Get-Processing-Time", "1");
         try
         {
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
@@ -380,27 +382,27 @@ public sealed class VkTokenRefresher : ITokenRefresher
         var form = new FormUrlEncodedContent(new List<KeyValuePair<string, string>>
         {
             new("X-scope", "GCM"),
-            new("X-osv", "23"),
+            new("X-osv", "34"),
             new("X-subtype", VkGcmSender),
-            new("X-app_ver", "460"),
+            new("X-app_ver", "51488"),
             new("X-kid", "|ID|1|"),
             new("X-appid", appId),
             new("X-gmsv", "200313005"),
             new("X-cliv", "iid-12211000"),
-            new("X-app_ver_name", "56 lite"),
+            new("X-app_ver_name", "8.174.1"),
             new("X-X-kid", "|ID|1|"),
             new("X-subscription", VkGcmSender),
             new("X-X-subscription", VkGcmSender),
             new("X-X-subtype", VkGcmSender),
-            new("app", "com.perm.kate_new_6"),
+            new("app", "com.vkontakte.android"),
             new("sender", VkGcmSender),
             new("device", aid),
-            new("cert", "966882ba564c2619d55d0a9afd4327a38c327456"),
-            new("app_ver", "460"),
+            new("cert", "48761eef50ee53afc4cc9c5f10e6bde7f8f5b80f"),
+            new("app_ver", "51488"),
             new("info", "U_ojcf1ahbQaUO6eTSP7b7WomakK_hY"),
             new("gcm_ver", "200313005"),
             new("plat", "0"),
-            new("target_ver", "28")
+            new("target_ver", "34")
         });
         using var req = new HttpRequestMessage(HttpMethod.Post, "https://android.clients.google.com/c2dm/register3") { Content = form };
         req.Headers.TryAddWithoutValidation("Authorization", $"AidLogin {aid}:{securityToken}");

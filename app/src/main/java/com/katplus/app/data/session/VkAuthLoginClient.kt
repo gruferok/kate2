@@ -3,34 +3,22 @@ package com.katplus.app.data.session
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.katplus.app.data.log.AppLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Username+password login against VK OAuth, mimicking the Kate Mobile Android
- * client. The reason we impersonate Kate (not the official VK app) is the
- * `audio.*` API surface — VK locks audio methods to a small allowlist of
- * client_ids; Kate's id is the long-standing tested choice.
- *
- * Flow:
- *  1. POST `oauth.vk.com/token?grant_type=password&...`
- *  2. Server responds with one of:
- *      - `{access_token, user_id, expires_in}` → success, store + return
- *      - `{error: need_validation, validation_sid, phone_mask, …}` → 2FA
- *      - `{error: need_captcha, captcha_sid, captcha_img}` → captcha
- *      - `{error: invalid_request, error_type: username_or_password_is_incorrect}`
- *      - `{error: invalid_client, …}` → blocked / banned
- *  3. On 2FA, the user types an SMS/app code and we re-call with `&code=…`.
- *  4. On captcha, the user types the displayed text and we re-call with
- *     `&captcha_sid=…&captcha_key=…`.
- *
- * The client is stateless: each retry call carries the credentials forward;
- * we don't keep the password resident across calls.
+ * Username+password login against VK OAuth (`oauth.vk.com/token`), plus
+ * rate-limit / `need_validation` (`redirect_uri`) handoff to the in-app VK ID
+ * WebView OAuth flow when VK restricts direct password grants.
  */
 @Singleton
 class VkAuthLoginClient @Inject constructor(
@@ -42,12 +30,23 @@ class VkAuthLoginClient @Inject constructor(
     private val userAgentProvider: VkUserAgentProvider
 ) {
     private val gson = Gson()
+    private val authOkHttpClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .callTimeout(AUTH_CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
 
     /** What the caller must do next. Drives the auth UI state machine. */
     sealed class LoginOutcome {
         data class Success(val token: String, val userId: Long, val expiresInSec: Long) : LoginOutcome()
-        data class NeedSms(val validationSid: String, val phoneMask: String?, val validationType: String?) : LoginOutcome()
+        data class NeedSms(
+            val validationSid: String,
+            val phoneMask: String?,
+            val validationType: String?,
+            val redirectUri: String? = null
+        ) : LoginOutcome()
         data class NeedCaptcha(val captchaSid: String, val captchaImg: String) : LoginOutcome()
+        data class NeedBrowserAuth(val redirectUri: String, val message: String) : LoginOutcome()
         data class WrongCredentials(val message: String) : LoginOutcome()
         data class Blocked(val message: String) : LoginOutcome()
         data class IoFailure(val message: String) : LoginOutcome()
@@ -61,9 +60,13 @@ class VkAuthLoginClient @Inject constructor(
     suspend fun loginWithSmsCode(
         username: String,
         password: String,
-        code: String
-    ): LoginOutcome =
-        request(buildBaseParams(username, password) + ("code" to code))
+        code: String,
+        validationSid: String? = null
+    ): LoginOutcome {
+        val extra = mutableMapOf("code" to code.trim())
+        if (!validationSid.isNullOrBlank()) extra["validation_sid"] = validationSid.trim()
+        return request(buildBaseParams(username, password) + extra)
+    }
 
     /** Retry after the user solved the captcha. */
     suspend fun loginWithCaptcha(
@@ -71,34 +74,29 @@ class VkAuthLoginClient @Inject constructor(
         password: String,
         captchaSid: String,
         captchaKey: String,
-        smsCode: String? = null
+        smsCode: String? = null,
+        validationSid: String? = null
     ): LoginOutcome {
-        val extra = mutableMapOf("captcha_sid" to captchaSid, "captcha_key" to captchaKey)
-        if (!smsCode.isNullOrBlank()) extra["code"] = smsCode
+        val extra = mutableMapOf("captcha_sid" to captchaSid, "captcha_key" to captchaKey.trim())
+        if (!smsCode.isNullOrBlank()) extra["code"] = smsCode.trim()
+        if (!validationSid.isNullOrBlank()) extra["validation_sid"] = validationSid.trim()
         return request(buildBaseParams(username, password) + extra)
     }
 
-    private fun buildBaseParams(username: String, password: String): Map<String, String> = mapOf(
+    internal fun buildBaseParams(username: String, password: String): Map<String, String> = mapOf(
         "grant_type" to "password",
         "client_id" to VK_CLIENT_ID,
         "client_secret" to VK_CLIENT_SECRET,
-        "username" to username,
+        "username" to normalizeLoginInput(username),
         "password" to password,
         "2fa_supported" to "1",
         "scope" to "all",
         "v" to "5.131",
-        // Dynamic device_id matches what the official app produces from
-        // android_id + MD5(Build.*); a hard-coded constant gets a freshly-
-        // issued token invalidated almost immediately by VK's anti-bot.
         "device_id" to deviceIdProvider.get(),
-        "libverify_support" to "1",
-        "force_sms" to "1",
         "lang" to "ru"
     )
 
     private suspend fun request(params: Map<String, String>): LoginOutcome = withContext(Dispatchers.IO) {
-        // POST body keeps the password out of the URL — proxies, CDN access logs,
-        // and our own DEBUG OkHttp interceptor only see the path.
         val form = FormBody.Builder().apply {
             for ((k, v) in params) add(k, v)
         }.build()
@@ -106,37 +104,51 @@ class VkAuthLoginClient @Inject constructor(
             .url("https://oauth.vk.com/token")
             .post(form)
             .header("User-Agent", userAgentProvider.userAgent())
-            // The official app's global OkHttp interceptor (`xsna/b140.java`)
-            // adds these to every VK request, including /token. Without them
-            // VK's anti-bot serves degraded responses (captcha-not-supported,
-            // immediately-expired tokens).
             .header("X-VK-Android-Client", "new")
             .header("X-Get-Processing-Time", "1")
             .header("Accept", "application/json")
             .build()
 
         try {
-            okHttpClient.newCall(req).execute().use { resp ->
+            authOkHttpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string()
                 if (body.isNullOrBlank()) {
                     appLogger.w(TAG, "login: empty body http=${resp.code}")
+                    if (resp.code == 429) {
+                        return@withContext LoginOutcome.NeedBrowserAuth(
+                            BROWSER_AUTHORIZE_URL,
+                            "VK ограничил прямой вход по паролю (HTTP 429). Войди через VK ID."
+                        )
+                    }
                     return@withContext LoginOutcome.IoFailure("empty response (http ${resp.code})")
                 }
-                parseResponse(body)
+                parseResponse(body, resp.code)
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
+        } catch (e: SocketTimeoutException) {
+            appLogger.w(TAG, "login: timeout", e)
+            LoginOutcome.IoFailure("Таймаут ответа от VK. Попробуй войти через VK ID или позже.")
+        } catch (e: InterruptedIOException) {
+            appLogger.w(TAG, "login: interrupted timeout", e)
+            LoginOutcome.IoFailure("Таймаут ответа от VK. Попробуй войти через VK ID или позже.")
         } catch (e: Exception) {
             appLogger.w(TAG, "login: network failure", e)
             LoginOutcome.IoFailure(e.message ?: e.javaClass.simpleName)
         }
     }
 
-    private suspend fun parseResponse(body: String): LoginOutcome {
+    internal suspend fun parseResponse(body: String, httpCode: Int = 200): LoginOutcome {
         val json = try {
             gson.fromJson(body, JsonObject::class.java)
         } catch (e: Exception) {
-            appLogger.w(TAG, "login: malformed JSON", e)
+            appLogger.w(TAG, "login: malformed JSON http=$httpCode", e)
+            if (httpCode == 429) {
+                return LoginOutcome.NeedBrowserAuth(
+                    BROWSER_AUTHORIZE_URL,
+                    "VK ограничил прямой вход по паролю (HTTP 429). Войди через VK ID."
+                )
+            }
             return LoginOutcome.IoFailure("VK ответил мусором")
         }
 
@@ -145,55 +157,55 @@ class VkAuthLoginClient @Inject constructor(
         if (!token.isNullOrBlank()) {
             val userId = json.get("user_id")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
             val expires = json.get("expires_in")?.takeIf { !it.isJsonNull }?.asLong ?: 86_400L
-            // VK includes one of these alongside access_token when the grant
-            // succeeds — capture whichever is present so the next refresh can
-            // go through `auth.refreshTokens` instead of the FCM-receipt path.
             val exchangeToken = json.get("exchange_token")?.takeIf { !it.isJsonNull }?.asString
                 ?: json.get("webview_refresh_token")?.takeIf { !it.isJsonNull }?.asString
             val createdMs = System.currentTimeMillis()
-            // F-A1 (review 1_V14): never persist "0" as the user id. A missing
-            // `user_id` must stay "unknown" (null): "0" used to count as a real
-            // id in isAccountChanged, so the first later write with a real id
-            // wiped the rotator (K-05) as if the account had changed. VK ids
-            // start at 1, so `userId > 0` is exactly "parsed a real id".
             userSession.setTokens(
                 accessToken = token,
                 userId = SessionTokens.normalizeUserId(userId),
                 createdAtMs = createdMs,
                 exchangeToken = exchangeToken
             )
-            // Don't preemptively reset the FCM receipt — we now have a fresh
-            // exchange_token, the legacy auth.refreshToken (singular) path
-            // is a fallback and its cached receipt is still valid for the
-            // next user. Calling resetReceipt() here previously deadlocked
-            // when a concurrent refresh() was holding the same Mutex.
             appLogger.i(TAG, "login: success userId=$userId expires=${expires}s exchange=${exchangeToken?.length ?: 0}")
             return LoginOutcome.Success(token, userId, expires)
         }
 
         val error = json.get("error")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
         val description = json.get("error_description")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+        val errType = json.get("error_type")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
 
         when (error) {
             "need_validation" -> {
-                val validationSid = json.get("validation_sid")?.asString.orEmpty()
+                val validationSid = json.get("validation_sid")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 val phoneMask = json.get("phone_mask")?.takeIf { !it.isJsonNull }?.asString
                 val validationType = json.get("validation_type")?.takeIf { !it.isJsonNull }?.asString
-                appLogger.i(TAG, "login: need 2FA type=$validationType")
-                return LoginOutcome.NeedSms(validationSid, phoneMask, validationType)
+                val redirectUri = json.get("redirect_uri")?.takeIf { !it.isJsonNull }?.asString
+                appLogger.i(TAG, "login: need 2FA type=$validationType hasRedirect=${!redirectUri.isNullOrBlank()}")
+                val codeFlow = validationType.equals("2fa_sms", ignoreCase = true) ||
+                    validationType.equals("2fa_app", ignoreCase = true)
+                if (!redirectUri.isNullOrBlank() && (!codeFlow || validationSid.isBlank())) {
+                    return LoginOutcome.NeedBrowserAuth(
+                        redirectUri = redirectUri,
+                        message = "VK требует подтверждения входа через VK ID."
+                    )
+                }
+                return LoginOutcome.NeedSms(validationSid, phoneMask, validationType, redirectUri)
             }
             "need_captcha" -> {
-                val sid = json.get("captcha_sid")?.asString.orEmpty()
-                val img = json.get("captcha_img")?.asString.orEmpty()
-                // Truncated sid only — full value combined with a network leak
-                // could let an attacker replay the captcha bypass.
+                val sid = json.get("captcha_sid")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val img = json.get("captcha_img")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
                 appLogger.i(TAG, "login: need captcha sid=…${sid.takeLast(4)}")
                 return LoginOutcome.NeedCaptcha(sid, img)
             }
             "invalid_request", "invalid_client" -> {
-                val errType = json.get("error_type")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
-                // F-A4 (review 1_V14): branch order lives in [LoginErrorRules]
-                // (pure, unit-tested; mirrors desktop VkAuthClient).
+                if (LoginErrorRules.isRateLimitedError(httpCode, error, errType, description)) {
+                    return LoginOutcome.NeedBrowserAuth(
+                        redirectUri = BROWSER_AUTHORIZE_URL,
+                        message = description.ifBlank {
+                            "VK ограничил прямой вход по паролю (частые попытки). Войди через VK ID."
+                        }
+                    )
+                }
                 return when (LoginErrorRules.classifyInvalidRequest(errType, description)) {
                     LoginErrorRules.Kind.WRONG_CODE ->
                         LoginOutcome.WrongCredentials("Неверный код подтверждения")
@@ -204,24 +216,43 @@ class VkAuthLoginClient @Inject constructor(
                 }
             }
             else -> {
-                // Do NOT echo the raw body — VK occasionally reflects request
-                // params in its error responses and we don't want the password
-                // landing in app_log.txt or logcat.
                 appLogger.w(TAG, "login: unknown error=$error desc=$description")
+                if (LoginErrorRules.isRateLimitedError(httpCode, error, errType, description)) {
+                    return LoginOutcome.NeedBrowserAuth(
+                        redirectUri = BROWSER_AUTHORIZE_URL,
+                        message = description.ifBlank {
+                            "VK ограничил прямой вход по паролю (частые попытки). Войди через VK ID."
+                        }
+                    )
+                }
                 return LoginOutcome.Blocked(description.ifBlank { "Ошибка VK: $error" })
             }
         }
     }
 
-    private companion object {
-        const val TAG = "VkAuthLogin"
+    companion object {
+        private const val TAG = "VkAuthLogin"
+        private const val AUTH_CALL_TIMEOUT_SEC = 25L
 
-        // Reverse-engineered from the official com.vkontakte.android manifest
-        // (`reverse/vk_official/base.apk` → AndroidManifest.xml meta-data
-        // `api_id`, `api_secret`). Numerically identical to Kate Mobile, but
-        // we now pair them with the genuine UA + dynamic device_id, so VK's
-        // anti-bot sees consistent fingerprints across login and API calls.
-        const val VK_CLIENT_ID = "2274003"
-        const val VK_CLIENT_SECRET = "hHbZxrka2uZ6jB1inYsH"
+        private const val VK_CLIENT_ID = "2274003"
+        private const val VK_CLIENT_SECRET = "hHbZxrka2uZ6jB1inYsH"
+
+        // Kate Mobile OAuth implicit authorize URL — works with VK ID (id.vk.com)
+        // when direct grant_type=password on oauth.vk.com/token is throttled or blocked.
+        const val BROWSER_AUTHORIZE_URL =
+            "https://oauth.vk.com/authorize?client_id=2685278&display=mobile&redirect_uri=https://oauth.vk.com/blank.html&scope=audio,offline,friends&response_type=token&v=5.131"
+
+        internal fun normalizeLoginInput(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.contains('@')) return trimmed
+            val compact = buildString {
+                for (ch in trimmed) {
+                    if (ch == ' ' || ch == '-' || ch == '(' || ch == ')') continue
+                    append(ch)
+                }
+            }
+            val digitsOnly = compact.removePrefix("+")
+            return if (digitsOnly.length in 7..15 && digitsOnly.all { it.isDigit() }) compact else trimmed
+        }
     }
 }

@@ -307,9 +307,9 @@ public class VkFixesTests
     // ── 8. Wrong 2FA code is reported as such ───────────────────────────────
 
     [Theory]
-    [InlineData("otp_format_is_incorrect", "Неверный код подтверждения")]
-    [InlineData("wrong_otp", "Неверный код подтверждения")]
-    [InlineData("code_is_incorrect", "Неверный код подтверждения")]
+    [InlineData("otp_format_is_incorrect", "Неверный или просроченный код подтверждения")]
+    [InlineData("wrong_otp", "Неверный или просроченный код подтверждения")]
+    [InlineData("code_is_incorrect", "Неверный или просроченный код подтверждения")]
     [InlineData("username_or_password_is_incorrect", "Неверный логин или пароль")]
     public void Login_error_types_map_to_the_right_message(string errorType, string expected)
     {

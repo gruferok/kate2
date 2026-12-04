@@ -1,8 +1,7 @@
 package com.katplus.app.data.session
 
 /**
- * Pure classification of a VK OAuth `grant_type=password` error answer
- * (`invalid_request` / `invalid_client`). Extracted so the branch order is
+ * Classification rules for VK `oauth.vk.com/token` error responses. The branch order is
  * JVM-unit-testable — the same decision table as the desktop's
  * `VkAuthClient.ParseResponse` and the two must stay in lockstep.
  *
@@ -19,7 +18,7 @@ object LoginErrorRules {
         WRONG_CODE,
         /** A wrong phone/email + password pair. */
         WRONG_CREDENTIALS,
-        /** Anything else the grant rejected (locked out, banned, ...). */
+        /** Anything else the grant rejected (locked out, banned, rate-limited...). */
         BLOCKED
     }
 
@@ -30,5 +29,26 @@ object LoginErrorRules {
             errType.contains("incorrect", ignoreCase = true) ||
             description.contains("password", ignoreCase = true) -> Kind.WRONG_CREDENTIALS
         else -> Kind.BLOCKED
+    }
+
+    fun isRateLimitedError(
+        httpCode: Int,
+        error: String,
+        errType: String,
+        description: String
+    ): Boolean {
+        if (httpCode == 429) return true
+        val combined = "$error $errType $description"
+        return error.equals("too_many_requests", ignoreCase = true) ||
+            combined.contains("too many", ignoreCase = true) ||
+            combined.contains("too often", ignoreCase = true) ||
+            combined.contains("flood", ignoreCase = true) ||
+            combined.contains("rate limit", ignoreCase = true) ||
+            combined.contains("timeout", ignoreCase = true) ||
+            combined.contains("таймаут", ignoreCase = true) ||
+            combined.contains("частых", ignoreCase = true) ||
+            combined.contains("слишком часто", ignoreCase = true) ||
+            combined.contains("попробуйте позже", ignoreCase = true) ||
+            combined.contains("лимит", ignoreCase = true)
     }
 }

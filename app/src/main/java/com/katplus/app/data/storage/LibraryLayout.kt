@@ -14,13 +14,19 @@ object LibraryLayout {
     /** One track's contribution to a folder, used by [resolveNames]. */
     data class Item(val id: String, val base: String, val ext: String)
 
+    private val reserved = setOf(
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    )
+
     /**
      * Strip characters forbidden / troublesome in FAT/exFAT/ext4 names on
      * Android, collapse whitespace, cap length so the full path stays under
      * common limits. Mirrors the old ExternalStorageManager.sanitizeName.
      */
     fun sanitize(s: String): String {
-        val cleaned = s.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
+        var cleaned = s.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(120)
@@ -40,6 +46,10 @@ object LibraryLayout {
             // directory — anything that trims down to pure dots becomes "_".
             val trimmed = s.trim()
             return if (trimmed.isNotEmpty() && trimmed.all { it == '.' }) "_" else "untitled"
+        }
+        val stem = cleaned.substringBefore('.').trim()
+        if (reserved.contains(stem.uppercase())) {
+            cleaned = "_$cleaned"
         }
         return cleaned
     }

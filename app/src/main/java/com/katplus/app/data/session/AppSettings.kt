@@ -103,6 +103,12 @@ class AppSettings @Inject constructor(
         prefs.edit().putBoolean(KEY_DEFAULT_CFG_SEEDED, true).apply()
     }
 
+    fun isExplicitlyLoggedOut(): Boolean = prefs.getBoolean(KEY_EXPLICIT_LOGOUT, false)
+
+    fun setExplicitlyLoggedOut(loggedOut: Boolean) {
+        prefs.edit().putBoolean(KEY_EXPLICIT_LOGOUT, loggedOut).apply()
+    }
+
     // ── Configurable inter-download throttle ──────────────────────────────────
     // User-tunable base delay between consecutive downloads in DownloadManager.
     // The throttle code adds a random jitter on top of this value; we clamp the
@@ -158,5 +164,6 @@ class AppSettings @Inject constructor(
         const val KEY_DOWNLOAD_DELAY_MS = "download_delay_ms"
         const val KEY_RESUME_DL = "resume_downloads_on_startup"
         const val KEY_DL_CONCURRENCY = "download_concurrency"
+        const val KEY_EXPLICIT_LOGOUT = "explicitly_logged_out"
     }
 }

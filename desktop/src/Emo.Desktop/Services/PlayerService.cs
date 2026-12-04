@@ -58,22 +58,12 @@ public sealed class PlayerService : IDisposable
         _smtc.IsPreviousEnabled = true;
         _smtc.IsStopEnabled = false;
         _smtc.ButtonPressed += OnSmtcButton;
-        _smtc.PlaybackPositionChangeRequested += (_, a) => Post(() => Seek(a.RequestedPlaybackPosition));
+        _smtc.PlaybackPositionChangeRequested += OnSmtcPositionRequested;
 
-        _player.MediaEnded += (_, _) =>
-        {
-            // Same stale-source guard as MediaFailed: an end posted by the
-            // previous item must not advance the queue past the item that
-            // replaced it in the meantime.
-            var gen = _generation;
-            Post(() =>
-            {
-                if (gen == _generation) MediaEnded?.Invoke();
-            });
-        };
+        _player.MediaEnded += OnPlayerMediaEnded;
         _player.MediaFailed += OnMediaFailed;
         _player.MediaOpened += OnMediaOpened;
-        _player.PlaybackSession.PlaybackStateChanged += (_, _) => Post(OnStateChanged);
+        _player.PlaybackSession.PlaybackStateChanged += OnPlaybackSessionStateChanged;
     }
 
     public event Action? MediaEnded;
@@ -282,10 +272,31 @@ public sealed class PlayerService : IDisposable
         }
     }
 
+    private void OnSmtcPositionRequested(SystemMediaTransportControls sender, PlaybackPositionChangeRequestedEventArgs args) =>
+        Post(() => Seek(args.RequestedPlaybackPosition));
+
+    private void OnPlayerMediaEnded(MediaPlayer sender, object args)
+    {
+        var gen = _generation;
+        Post(() =>
+        {
+            if (gen == _generation) MediaEnded?.Invoke();
+        });
+    }
+
+    private void OnPlaybackSessionStateChanged(MediaPlaybackSession sender, object args) =>
+        Post(OnStateChanged);
+
     public void Dispose()
     {
         try
         {
+            _smtc.ButtonPressed -= OnSmtcButton;
+            _smtc.PlaybackPositionChangeRequested -= OnSmtcPositionRequested;
+            _player.MediaEnded -= OnPlayerMediaEnded;
+            _player.MediaFailed -= OnMediaFailed;
+            _player.MediaOpened -= OnMediaOpened;
+            _player.PlaybackSession.PlaybackStateChanged -= OnPlaybackSessionStateChanged;
             Stop();
             _player.Dispose();
         }

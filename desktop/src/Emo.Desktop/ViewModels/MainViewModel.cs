@@ -151,6 +151,7 @@ public sealed class MainViewModel : ObservableObject
         Services.Api.AuthRequired += () => _ui.InvokeAsync(OnSessionExpired);
         // One modal at a time; the API call awaits the user's answer.
         Services.Api.CaptchaSolver = (img, ct) => _ui.InvokeAsync(() => Dialogs.Captcha(img, Services)).Task.Unwrap();
+        Services.Api.WebCaptchaSolver = (url, ct) => _ui.InvokeAsync(() => Dialogs.WebCaptchaAsync(url, Services)).Task.Unwrap();
         AsyncCommand.ErrorHandler = ReportError;
     }
 
@@ -367,6 +368,12 @@ public sealed class MainViewModel : ObservableObject
     public void OnLoggedIn()
     {
         Services.Api.ResetAuthState();
+        if (Services.Settings.ExplicitLogout)
+        {
+            _settingsSave?.CancelPending();
+            Services.Settings.ExplicitLogout = false;
+            Services.Store.SaveSettings(Services.Settings);
+        }
         IsLoggedIn = true;
         _ = StartSessionAsync();
         NavigateRoot(NavSection.Library);
@@ -383,7 +390,7 @@ public sealed class MainViewModel : ObservableObject
     {
         if (!Dialogs.Confirm("Выйти из аккаунта?", "Скачанные треки и понравившиеся останутся на этом компьютере.", "Выйти")) return;
         // A track still resolving its URL must not start playing after logout.
-        _playCts?.Cancel();
+        CancelAndDisposePlayCts();
         _playbackSave?.CancelPending();
         Services.Player.Stop();
         IsPlaying = false;
@@ -391,6 +398,9 @@ public sealed class MainViewModel : ObservableObject
         NowPlaying = null;
         _currentId = null;
         _sessionEpoch++;
+        _settingsSave?.CancelPending();
+        Services.Settings.ExplicitLogout = true;
+        Services.Store.SaveSettings(Services.Settings);
         Services.Api.ResetAuthState();
         Services.Session.Clear();
         Services.Store.ClearAccountCaches();
@@ -616,8 +626,7 @@ public sealed class MainViewModel : ObservableObject
         }
         UpdateQueueCurrent();
 
-        _playCts?.Cancel();
-        var cts = _playCts = new CancellationTokenSource();
+        var (cts, token) = ReplacePlayCts();
         var seq = ++_playSeq;
         _restorePending = false;
         _lastPlayAuto = auto;
@@ -638,7 +647,7 @@ public sealed class MainViewModel : ObservableObject
                 string url;
                 try
                 {
-                    url = await Services.Music.GetStreamUrlAsync(track, cts.Token);
+                    url = await Services.Music.GetStreamUrlAsync(track, token);
                 }
                 catch (Exception e) when (e is not OperationCanceledException && e is not VkAuthRequiredException && !string.IsNullOrEmpty(track.StreamUrl))
                 {
@@ -657,7 +666,7 @@ public sealed class MainViewModel : ObservableObject
                     {
                         Services.Log.W(Tag, $"AMS refused stream ({e.Message}); using demux fallback");
                         _fallbackTried = true;
-                        await PlayViaFallbackAsync(track, url, cts.Token, startAt);
+                        await PlayViaFallbackAsync(track, url, token, startAt);
                     }
                 }
                 else
@@ -669,7 +678,7 @@ public sealed class MainViewModel : ObservableObject
             SetNowPlaying(track);
             PersistPlayback();
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
         }
         catch (Exception e)
@@ -718,7 +727,7 @@ public sealed class MainViewModel : ObservableObject
             // back to our own decrypt+demux path once for this track.
             _fallbackTried = true;
             var seq = _playSeq;
-            var cts = _playCts ?? new CancellationTokenSource();
+            var token = _playCts != null ? _playCts.Token : ReplacePlayCts().Token;
             // Resume where it broke instead of restarting the song. The VM's
             // Position goes stale while the window is hidden (no timer ticks)
             // and the player's may already be reset by the failure: take the later.
@@ -726,7 +735,7 @@ public sealed class MainViewModel : ObservableObject
             IsBuffering = true;
             try
             {
-                await PlayViaFallbackAsync(track, _currentUrl, cts.Token, resumeAt);
+                await PlayViaFallbackAsync(track, _currentUrl, token, resumeAt);
                 return;
             }
             catch (OperationCanceledException)
@@ -1305,7 +1314,32 @@ public sealed class MainViewModel : ObservableObject
             // Set before Dispose: stopping the player raises state changes
             // that would otherwise schedule saves against disposed services.
             _shutDown = true;
+            CancelAndDisposePlayCts();
             Services.Dispose();
+        }
+    }
+
+    private (CancellationTokenSource Cts, CancellationToken Token) ReplacePlayCts()
+    {
+        var old = _playCts;
+        var next = _playCts = new CancellationTokenSource();
+        var token = next.Token;
+        if (old != null)
+        {
+            try { old.Cancel(); } catch (ObjectDisposedException) { }
+            old.Dispose();
+        }
+        return (next, token);
+    }
+
+    private void CancelAndDisposePlayCts()
+    {
+        var old = _playCts;
+        _playCts = null;
+        if (old != null)
+        {
+            try { old.Cancel(); } catch (ObjectDisposedException) { }
+            old.Dispose();
         }
     }
 }

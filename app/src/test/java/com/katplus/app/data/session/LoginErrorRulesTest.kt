@@ -78,4 +78,12 @@ class LoginErrorRulesTest {
         val errType = "otp_format_is_incorrect"
         assertEquals(LoginErrorRules.Kind.WRONG_CODE, LoginErrorRules.classifyInvalidRequest(errType, "password"))
     }
+
+    @Test
+    fun detects_rate_limit_and_timeout_responses() {
+        org.junit.Assert.assertTrue(LoginErrorRules.isRateLimitedError(429, "", "", ""))
+        org.junit.Assert.assertTrue(LoginErrorRules.isRateLimitedError(401, "too_many_requests", "", ""))
+        org.junit.Assert.assertTrue(LoginErrorRules.isRateLimitedError(401, "invalid_client", "", "Слишком частые попытки, таймаут"))
+        org.junit.Assert.assertFalse(LoginErrorRules.isRateLimitedError(401, "invalid_client", "username_or_password_is_incorrect", "Неправильный логин или пароль"))
+    }
 }

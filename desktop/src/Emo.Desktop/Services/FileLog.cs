@@ -30,7 +30,7 @@ public sealed class FileLog : ILog, IDisposable
             if (File.Exists(path) && new FileInfo(path).Length > MaxBytes)
                 File.Move(path, Path.Combine(dir, "emo.1.log"), overwrite: true);
             var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-            _writer = new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = false };
+            _writer = new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = true };
         }
         catch (Exception)
         {

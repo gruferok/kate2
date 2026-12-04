@@ -36,15 +36,16 @@ public sealed class AppServices : IDisposable
         Store = new LibraryStore(Paths, Log);
         Settings = Store.LoadSettings();
 
+        var protector = new DpapiProtector();
+        var migration = LegacySessionMigrator.TryMigrate(Paths.DataDir, Settings, protector.Unprotect, Log);
+
         // Load the session BEFORE the device decision: older builds kept the
-        // device identity inside session.bin, and the stored token is bound to
-        // that (device_id, user_agent) pair — minting a fresh triple here is
-        // exactly what turned "old session file + new build" into VK error 5
-        // and a kick to the login screen.
-        var sessionStore = new ProtectedSessionStore(Paths.SessionFile, new DpapiProtector(), Log);
+        // device identity inside session.bin or sibling settings.json, and the
+        // stored token is bound to that (device_id, user_agent) pair.
+        var sessionStore = new ProtectedSessionStore(Paths.SessionFile, protector, Log);
         Session = sessionStore;
 
-        var identityChanged = false;
+        var identityChanged = migration.SettingsUpdated;
         if (!string.IsNullOrEmpty(sessionStore.LegacyDeviceId) && !string.IsNullOrEmpty(sessionStore.LegacyUserAgent))
         {
             if (Settings.DeviceId != sessionStore.LegacyDeviceId || Settings.UserAgent != sessionStore.LegacyUserAgent)
@@ -55,7 +56,6 @@ public sealed class AppServices : IDisposable
         }
         else
         {
-            // Partial extras: fill in whatever the settings are missing.
             if (!string.IsNullOrEmpty(sessionStore.LegacyDeviceId) && string.IsNullOrEmpty(Settings.DeviceId))
             {
                 Settings.DeviceId = sessionStore.LegacyDeviceId;
@@ -72,8 +72,8 @@ public sealed class AppServices : IDisposable
         if (string.IsNullOrEmpty(Settings.DeviceId) || string.IsNullOrEmpty(Settings.UserAgent))
         {
             var fresh = DeviceProfile.CreateNew();
-            Settings.DeviceId = fresh.DeviceId;
-            Settings.UserAgent = fresh.UserAgent;
+            if (string.IsNullOrEmpty(Settings.DeviceId)) Settings.DeviceId = fresh.DeviceId;
+            if (string.IsNullOrEmpty(Settings.UserAgent)) Settings.UserAgent = fresh.UserAgent;
             identityChanged = true;
         }
         if (identityChanged) Store.SaveSettings(Settings);
@@ -93,8 +93,6 @@ public sealed class AppServices : IDisposable
         {
             MaxBytes = StorageLocations.CacheLimitBytes(Settings)
         };
-        // Enforce the cap once per start too: a cache filled under a larger
-        // limit (or before the size cap existed) shrinks without waiting for a fetch.
         StreamCache.TrimInBackground();
         Downloads = new DownloadService(Paths, Music, Downloader, Log, ui, StorageLocations.DownloadDir(Settings));
     }

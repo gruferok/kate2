@@ -15,10 +15,12 @@ public sealed class VkCaptchaException : VkApiException
 {
     public string CaptchaSid { get; }
     public string CaptchaImg { get; }
-    public VkCaptchaException(string sid, string img) : base(14, "Captcha needed")
+    public string? RedirectUri { get; }
+    public VkCaptchaException(string sid, string img, string? redirectUri = null) : base(14, "Captcha needed")
     {
         CaptchaSid = sid;
         CaptchaImg = img;
+        RedirectUri = redirectUri;
     }
 }
 
@@ -119,6 +121,9 @@ public sealed class VkApiClient
     /// <summary>Shows the captcha image to the user; returns the typed text or null to give up.</summary>
     public Func<string, CancellationToken, Task<string?>>? CaptchaSolver { get; set; }
 
+    /// <summary>Interactive `id.vk.com/not_robot_captcha` WebView2 solver returning `success_token`.</summary>
+    public Func<string, CancellationToken, Task<string?>>? WebCaptchaSolver { get; set; }
+
     /// <summary>Raised once per failed refresh so the UI can route to the login screen.</summary>
     public event Action? AuthRequired;
 
@@ -196,9 +201,23 @@ public sealed class VkApiClient
                 }
                 throw;
             }
-            catch (VkCaptchaException cap) when (CaptchaSolver != null && captchaRounds < 2)
+            catch (VkCaptchaException cap) when (captchaRounds < 2 &&
+                ((!string.IsNullOrWhiteSpace(cap.RedirectUri) && WebCaptchaSolver != null) || CaptchaSolver != null))
             {
                 captchaRounds++;
+                if (!string.IsNullOrWhiteSpace(cap.RedirectUri) && WebCaptchaSolver != null)
+                {
+                    var successToken = await WebCaptchaSolver(cap.RedirectUri!, ct).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(successToken))
+                    {
+                        p["success_token"] = successToken.Trim();
+                        p.Remove("captcha_sid");
+                        p.Remove("captcha_key");
+                        continue;
+                    }
+                    if (CaptchaSolver == null || string.IsNullOrWhiteSpace(cap.CaptchaImg)) throw;
+                }
+                if (CaptchaSolver == null) throw;
                 var key = await CaptchaSolver(cap.CaptchaImg, ct).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(key)) throw;
                 p["captcha_sid"] = cap.CaptchaSid;
@@ -512,7 +531,8 @@ public sealed class VkApiClient
                 case 14:
                     var sid = err.TryGetProperty("captcha_sid", out var s) ? s.ToString() : "";
                     var img = err.TryGetProperty("captcha_img", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "" : "";
-                    throw new VkCaptchaException(sid, img);
+                    var redir = err.TryGetProperty("redirect_uri", out var ru) && ru.ValueKind == JsonValueKind.String ? ru.GetString() : null;
+                    throw new VkCaptchaException(sid, img, string.IsNullOrWhiteSpace(redir) ? null : redir);
                 case 5:
                 case 1117:
                     throw new VkTokenInvalidException(msg);

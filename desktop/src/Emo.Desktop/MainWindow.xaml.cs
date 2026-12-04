@@ -25,6 +25,8 @@ public partial class MainWindow : Window
         {
             if (PasswordInput.Password.Length > 0) PasswordInput.Password = "";
             PasswordHint.Visibility = Visibility.Visible;
+            if (PasswordStepInput.Password.Length > 0) PasswordStepInput.Password = "";
+            PasswordStepHint.Visibility = Visibility.Visible;
         };
         var s = vm.Services.Settings;
         Width = s.WindowWidth;
@@ -83,10 +85,11 @@ public partial class MainWindow : Window
 
     private void SaveBounds()
     {
+        if (WindowState == WindowState.Minimized) return;
         var s = _vm.Services.Settings;
         s.WindowMaximized = WindowState == WindowState.Maximized;
         var b = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
-        if (!b.IsEmpty)
+        if (!b.IsEmpty && b.Left > -10000 && b.Top > -10000)
         {
             s.WindowLeft = b.Left;
             s.WindowTop = b.Top;
@@ -184,6 +187,12 @@ public partial class MainWindow : Window
     {
         _vm.Login.Password = PasswordInput.Password;
         PasswordHint.Visibility = PasswordInput.Password.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnPasswordStepChanged(object sender, RoutedEventArgs e)
+    {
+        _vm.Login.PasswordStepValue = PasswordStepInput.Password;
+        PasswordStepHint.Visibility = PasswordStepInput.Password.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnLoginKeyDown(object sender, KeyEventArgs e)

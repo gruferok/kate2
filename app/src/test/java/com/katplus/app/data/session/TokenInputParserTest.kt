@@ -28,4 +28,14 @@ class TokenInputParserTest {
         assertEquals("vk1.a.tok456", queryZero.accessToken)
         assertNull(queryZero.userId)
     }
+
+    @Test
+    fun parse_oauth_fragment_extracts_exchange_token_when_present() {
+        val frag = TokenInputParser.parse(
+            "https://oauth.vk.com/blank.html#access_token=vk1.a.tok789&user_id=101&webview_refresh_token=ex_web_1"
+        )
+        assertEquals("vk1.a.tok789", frag.accessToken)
+        assertEquals("101", frag.userId)
+        assertEquals("ex_web_1", frag.exchangeToken)
+    }
 }

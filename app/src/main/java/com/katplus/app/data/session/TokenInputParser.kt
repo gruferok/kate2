@@ -5,12 +5,14 @@ import java.nio.charset.StandardCharsets
 
 data class ParsedTokenInput(
     val accessToken: String,
-    val userId: String? = null
+    val userId: String? = null,
+    val exchangeToken: String? = null
 )
 
 /**
- * Normalizes manual token pastes: raw tokens, quoted tokens, `Bearer <token>`,
- * or VK OAuth implicit-flow redirect URLs (`oauth.vk.com/blank.html#access_token=...&user_id=...`).
+ * Normalizes manual token pastes and captured WebView OAuth redirects:
+ * raw tokens, quoted tokens, `Bearer <token>`, or VK OAuth redirect URLs
+ * (`oauth.vk.com/blank.html#access_token=...&user_id=...`).
  * Pure Kotlin so it is directly covered by JVM unit tests.
  */
 object TokenInputParser {
@@ -23,7 +25,6 @@ object TokenInputParser {
         ) {
             s = s.substring(1, s.length - 1).trim()
         }
-
         if (s.startsWith("Bearer ", ignoreCase = true)) {
             s = s.substring(7).trim()
         }
@@ -49,6 +50,7 @@ object TokenInputParser {
         if (paramsSection != null) {
             var token = ""
             var userId: String? = null
+            var exchangeToken: String? = null
             for (pair in paramsSection.split('&')) {
                 val eq = pair.indexOf('=')
                 if (eq <= 0) continue
@@ -57,15 +59,18 @@ object TokenInputParser {
                 when (key) {
                     "access_token" -> token = value
                     "user_id" -> userId = SessionTokens.normalizeUserId(value)
+                    "exchange_token", "webview_refresh_token" ->
+                        if (value.isNotBlank()) exchangeToken = value
                 }
             }
             return ParsedTokenInput(
                 accessToken = token,
-                userId = userId
+                userId = userId,
+                exchangeToken = exchangeToken
             )
         }
 
-        return ParsedTokenInput(accessToken = s.trim(), userId = null)
+        return ParsedTokenInput(accessToken = s.trim(), userId = null, exchangeToken = null)
     }
 
     private fun decode(part: String): String = try {

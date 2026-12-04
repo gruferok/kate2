@@ -221,7 +221,13 @@ public sealed class DownloadService
         return true;
     }
 
-    public void Cancel(DownloadItem item) => item.Cts?.Cancel();
+    public void Cancel(DownloadItem item)
+    {
+        var cts = item.Cts;
+        if (cts == null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
 
     public void Retry(DownloadItem item)
     {
